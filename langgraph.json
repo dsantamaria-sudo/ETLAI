@@ -1,0 +1,13 @@
+{
+  "dependencies": [
+    "."
+  ],
+  "graphs": {
+    "etl_pipeline": "./pipeline/agent.py:graph",
+    "etl_step": "./pipeline/agent.py:step_graph",
+    "optimize": "./optimize_graph/agent.py:graph",
+    "generalize": "./generalize_graph/agent.py:graph",
+    "retrain": "./retrain_graph/agent.py:graph"
+  },
+  "env": "./.env"
+}

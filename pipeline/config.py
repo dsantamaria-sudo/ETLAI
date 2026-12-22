@@ -1,5 +1,8 @@
 import os
-from openai import OpenAI
+
+from .observability import openai_client_class
+
+OpenAI = openai_client_class()
 
 PROVIDER = os.environ.get("LLM_PROVIDER", "openai").lower()
 

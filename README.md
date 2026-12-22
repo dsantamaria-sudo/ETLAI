@@ -14,6 +14,8 @@ Point it at any Excel file and it will:
 
 Each step is powered by an AI model that can read the spreadsheet and reason about its structure. Once a step is working well, it can be replaced by a deterministic `solution.py` that runs without any LLM call.
 
+Under the hood the pipeline and its maintenance tools are [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) graphs, with optional tracing in [Langfuse](https://langfuse.com).
+
 ---
 
 ## Prerequisites
@@ -34,7 +36,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 
 ```bash
 git clone <repo-url>
-cd etl-pipeline
+cd <repo-folder>
 uv sync
 ```
 
@@ -49,12 +51,19 @@ OPENAI_API_KEY=sk-...your-key-here...
 
 # MINIMAX_API_KEY=...           # only needed if LLM_PROVIDER=minimax
 # MINIMAX_MODEL=MiniMax-M2.7
+
+# Langfuse tracing (optional — enabled only when both keys are set)
+# LANGFUSE_PUBLIC_KEY=pk-lf-...
+# LANGFUSE_SECRET_KEY=sk-lf-...
+# LANGFUSE_BASE_URL=https://cloud.langfuse.com   # or your self-hosted URL
 ```
 
 | `LLM_PROVIDER` | Required key | Default model |
 |---|---|---|
 | `openai` *(default)* | `OPENAI_API_KEY` | `gpt-5-2025-08-07` |
 | `minimax` | `MINIMAX_API_KEY` | `MiniMax-M2.7` |
+
+Run every command from the repository root.
 
 ---
 
@@ -68,7 +77,7 @@ uv run python main.py
 uv run python main.py input/sample.xlsx
 ```
 
-**What it does:** runs all skills in sequence against the given Excel file. For each skill, it tries the cached `solution.py` first (checker-validated), and falls back to the LLM if there is no cache or the cache fails. Failures are logged to `failures.jsonl` automatically — `solution.py` is never overwritten during normal pipeline runs.
+**What it does:** runs all skills in sequence against the given Excel file. For each skill, it tries the cached `solution.py` first (checker-validated), and falls back to the LLM if there is no cache or the cache fails. If the LLM's answer fails the checker, it retries up to 3 times with the failure reason as a hint; if it still fails, the pipeline stops and shows the reason. Failures are logged to `failures.jsonl` automatically — an existing `solution.py` is never overwritten during normal pipeline runs.
 
 **Requirements:** API key in `.env`, an Excel file.
 
@@ -112,26 +121,49 @@ skills/
 └── export_clean/
 ```
 
-### Execution priority
+### Execution priority (LangGraph)
 
-For each step the runner follows this order:
+The pipeline is orchestrated with [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) (`pipeline/agent.py`, with nodes in `pipeline/utils/nodes.py` and state in `pipeline/utils/state.py`). The outer graph chains one node per skill; each node runs this step graph:
+
+```
+try_cache ──hit──► END
+    │ miss
+    ▼
+build_prompt ─► llm_agent ◄─► tools (run_python)
+                    │ stop
+                    ▼
+                finalize ─► check ──ok / no retries left──► persist ─► END
+                              │ fail, retries left
+                              ▼
+                            retry (failure reason as hint) ─► llm_agent
+```
 
 ```
 1. solution.py exists?
    └─ YES → run it directly (no LLM call)
              checker passes? → done ✓
-             checker fails?  → log failure to failures.jsonl → fall through to LLM
+             checker fails?  → fall through to LLM (with the failed code + reason in the prompt)
    └─ NO  → go to LLM
 
 2. Call LLM → model writes + executes Python → returns JSON answer
+   └─ checker fails (or malformed JSON) → retry with the reason as a hint (main.py: up to 3 attempts)
+   └─ still failing after the last attempt → log to failures.jsonl and stop the pipeline with the reason
+
+3. Persist
    └─ solution.py existed (failure case):
          log failure + LLM suggestion to failures.jsonl
-         solution.py is NEVER overwritten — use retrain_solution.py to fix it
-   └─ no solution.py (first run):
+         solution.py is NEVER overwritten — use retrain.py to fix it
+   └─ no solution.py (first run) and the checker passed:
          save LLM code as solution.py ✓
 ```
 
-`solution.py` is only ever written in two situations: the very first time a skill runs (no cache yet), or explicitly via `generalize.py` / `retrain_solution.py`.
+The model calls themselves use the OpenAI SDK directly inside the nodes; LangGraph only orchestrates. The optimize graph's evaluation calls the step graph with a single attempt so its score reflects one model answer.
+
+`solution.py` is only ever written in two situations: the very first time a skill runs successfully (no cache yet), or explicitly via `generalize.py` / `retrain.py`.
+
+### Tracing with Langfuse
+
+Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env` to turn it on; without them nothing changes. Each `main.py` run becomes one trace named `etl-pipeline` (tagged with provider and model), with one span per skill and, inside it, the step-graph nodes. Every model call appears as a generation (`llm_agent` / `finalize_json`) with prompt, response, tokens and cost. `optimize.py`, `generalize.py` and `retrain.py` each produce one trace (`optimize`, `generalize`, `retrain`) with their step-graph runs nested inside.
 
 ### Shared State
 
@@ -153,46 +185,77 @@ The `state` dict is also injected as a variable inside every `solution.py`, so d
 
 ## Project structure
 
+Follows the [LangGraph application structure](https://docs.langchain.com/oss/python/langgraph/application-structure):
+
 ```
 etl-pipeline/
-├── main.py                  # Entry point — runs the pipeline
-├── optimize.py              # CLI to optimize a skill's Instructions via LLM
-├── generalize.py            # CLI to synthesize a solution.py from test cases
-├── pipeline/
-│   ├── runner.py            # Core loop: runs each skill step
-│   ├── tools.py             # run_python tool (executes code for the model)
+├── langgraph.json           # LangGraph config: the 5 graphs, dependencies, .env
+├── pyproject.toml
+├── .env
+├── main.py                  # CLI → pipeline graph
+├── optimize.py              # CLI → optimize graph
+├── generalize.py            # CLI → generalize graph
+├── retrain.py               # CLI → retrain graph
+├── pipeline/                # ETL pipeline graph (+ shared library)
+│   ├── agent.py             # Builds the graphs; exposes `graph` and `step_graph`
+│   ├── utils/
+│   │   ├── state.py         # StepState / PipelineState definitions
+│   │   ├── nodes.py         # Node + routing functions
+│   │   └── tools.py         # run_python tool (executes code for the model)
+│   ├── runner.py            # Public API: run_pipeline / run_graph_interactive
+│   ├── execution.py         # Checker loading, JSON parsing, code execution, test-case validation
+│   ├── observability.py     # Optional Langfuse tracing
 │   ├── skill.py             # Loads and parses SKILL.md files
-│   ├── evaluator.py         # Runs a skill against test files, returns EvalResult
-│   ├── optimizer.py         # Calls the LLM to rewrite Instructions
 │   ├── config.py            # Provider / model configuration
-│   ├── cache.py             # solution.py read/write helpers
+│   ├── cache.py             # solution.py / failures.jsonl helpers
 │   └── validators.py        # Common output validators
+├── optimize_graph/          # Rewrites a skill's Instructions (human approval via interrupt)
+│   ├── agent.py             #   evaluate → propose → review → apply → evaluate …
+│   └── utils/{state,nodes,tools}.py   # tools.py: evaluation + Instructions rewriting
+├── generalize_graph/        # Synthesizes one solution.py from per-file solutions
+│   ├── agent.py             #   collect → synthesize → validate → save
+│   └── utils/{state,nodes,tools}.py
+├── retrain_graph/           # Fixes solution.py from production failures (validated + approved)
+│   ├── agent.py             #   load → propose → validate → review → save
+│   └── utils/{state,nodes,tools}.py
 ├── skills/                  # One folder per step
 └── input/                   # Put your Excel files here
 ```
+
+`langgraph.json` registers the five graphs (`etl_pipeline`, `etl_step`, `optimize`, `generalize`, `retrain`) as the LangGraph application structure expects. The CLIs above don't need it; it only matters if you ever run the graphs with the LangGraph CLI (`uv run --with "langgraph-cli[inmem]" langgraph dev`).
 
 ---
 
 ## Retraining solution.py from real-world failures
 
-When `solution.py` fails on real files during normal pipeline runs, those failures are accumulated in `skills/<name>/failures.jsonl`. Use `retrain_solution.py` to send the current `solution.py` plus all recorded failures to the LLM and get a fixed version.
+When `solution.py` fails on real files during normal pipeline runs, those failures are accumulated in `skills/<name>/failures.jsonl`. Use `retrain.py` to send the current `solution.py` plus all recorded failures to the LLM and get a fixed version.
 
 ```bash
 # Retrain using all accumulated failures
-uv run python scripts/retrain_solution.py skills/detect_headers
+uv run python retrain.py skills/detect_headers
 
 # Retrain and clear failures.jsonl afterwards
-uv run python scripts/retrain_solution.py skills/detect_headers --clear
+uv run python retrain.py skills/detect_headers --clear
+
+# Save without asking when validation passes; allow up to 5 rewrite cycles
+uv run python retrain.py skills/detect_headers --yes --max-iterations 5
 ```
 
-**What it does:** reads `solution.py` and `failures.jsonl` for the given skill, builds a prompt with the current code and each failure record (code error, checker error, and the LLM's suggestion from that run), asks the LLM to produce a fixed version, and overwrites `solution.py` with the result.
+**What it does** (graph in `retrain_graph/`): reads `solution.py` and `failures.jsonl`, asks the LLM for a fixed version, and **validates it** before touching anything: it runs the new code on the skill's `optimization/test_files` plus every failing file still on disk (with the state recorded at failure time). If validation fails, the reasons go back to the LLM for another attempt (`--max-iterations`). When it passes, it shows the diff and asks for approval (`interrupt`); only then is `solution.py` overwritten.
+
+```
+load ─► propose ─► validate ──all pass──► review (approve?) ──yes──► save
+           ▲           │
+           └── fail ───┘   (no iterations left → solution.py unchanged)
+```
 
 Each failure record contains:
 - `code_error` — full traceback if the script crashed
 - `checker_error` — reason string if the checker rejected the output
 - `llm_suggestion` — the code the LLM generated during that failed run (useful context for the retrainer)
+- `state` — the pipeline state at the time of the failure (used to re-validate steps that depend on earlier ones)
 
-**Requirements:** at least one failure recorded in `failures.jsonl` (run `main.py` on files that trigger the failure first). API key in `.env`.
+**Requirements:** an existing `solution.py` and at least one failure recorded in `failures.jsonl` (run `main.py` on files that trigger the failure first). API key in `.env`.
 
 ---
 
@@ -226,7 +289,7 @@ uv run python optimize.py skills/detect_headers
 uv run python optimize.py skills/detect_headers --max-iterations 10 --target-score 1.0
 ```
 
-**What it does:** evaluates the current `## Instructions` against all test files, shows a failure table and a colored diff of proposed changes, and asks for confirmation before updating `SKILL.md`. Previous versions are saved to `optimization/history/`.
+**What it does** (graph in `optimize_graph/`): evaluates the current `## Instructions` against all test files, shows a failure table and a colored diff of proposed changes, and asks for confirmation before updating `SKILL.md`. Previous versions are saved to `optimization/history/`. The confirmation happens in the terminal (internally the graph pauses with a LangGraph `interrupt` and the CLI resumes it with your answer).
 
 **Requirements:** test files in `skills/<name>/optimization/test_files/`, a `checker.py` in the skill folder. API key in `.env`.
 
@@ -272,17 +335,16 @@ uv run python generalize.py skills/detect_headers
 uv run python generalize.py skills/detect_headers --max-iterations 5 --max-attempts 10
 ```
 
-**What it does:** runs the LLM on each test file individually to collect verified per-file solutions, then asks the LLM to synthesize a single generalized script that passes all of them. Validates the result directly (no LLM per file) and iterates until 100% or `--max-iterations` is reached. Saves the result to `solution.py`.
+**What it does** (graph in `generalize_graph/`): runs the pipeline's step graph on each test file individually (with its checker-driven retries) to collect verified per-file solutions, then asks the LLM to synthesize a single generalized script that passes all of them. Validates the result directly (no LLM per file) and iterates until 100% or `--max-iterations` is reached. Saves the result to `solution.py`.
 
 **Requirements:** test files in `skills/<name>/optimization/test_files/`, a `checker.py` in the skill folder. API key in `.env`.
 
 **Two-phase process:**
 
 **Phase 1 — Collection** (one-time, uses the LLM):
-- Runs the LLM on each test file with `skip_cache=True`
-- Validates each result against the checker (uses `expected.json`)
-- If wrong, retries up to `--max-attempts` times passing the failure as a hint
-- Collects verified `(excel_file, exploration_code, correct_output)` triples
+- Runs the pipeline's step graph on each test file with `skip_cache=True` (nothing is saved to the skill during this phase)
+- The step graph validates each answer with the checker (uses `expected.json`) and retries up to `--max-attempts` times, passing the failure as a hint
+- Collects verified `(excel_file, exploration_code, correct_output)` triples; files without a valid answer are skipped
 
 **Phase 2 — Synthesis + Validation loop** (cheap, no LLM per file):
 - Sends all collected examples to the LLM: *"write ONE script that handles all these cases"*
@@ -297,7 +359,7 @@ Once `solution.py` exists, the pipeline uses it automatically. The LLM is only c
 ## Adding a new skill
 
 1. Create a folder under `skills/`, e.g. `skills/normalize_dates/`
-2. Add `SKILL.md`:
+2. Add `SKILL.md`. Only the `## Instructions` section is read by the code (a YAML frontmatter or other sections such as `## Success criteria` are allowed as documentation):
 
 ```markdown
 ## Instructions
@@ -317,10 +379,10 @@ def check(output, state):
     return True, ""
 ```
 
-4. Add the skill path to `SKILL_PATHS` in `main.py`:
+4. Add the skill path to `DEFAULT_SKILL_PATHS` in `pipeline/agent.py` (order matters: each step sees the state produced by the previous ones):
 
 ```python
-SKILL_PATHS = [
+DEFAULT_SKILL_PATHS = [
     ...
     "skills/normalize_dates",
 ]
@@ -335,6 +397,8 @@ SKILL_PATHS = [
 | Package | Purpose |
 |---|---|
 | `openai` | Calls the LLM (OpenAI or MiniMax via OpenAI-compatible API) |
+| `langgraph` | Orchestrates the pipeline and the per-step agent/retry loop |
+| `langfuse` | Optional tracing of graph nodes and LLM calls (tokens, cost, latency) |
 | `openpyxl` | Reads/writes `.xlsx` files |
 | `pandas` | Data manipulation in the Python sandbox |
 | `python-dotenv` | Loads API keys from `.env` |

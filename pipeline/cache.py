@@ -32,6 +32,7 @@ def append_failure(
     checker_error: str | None = None,
     excel_path: str | None = None,
     llm_suggestion: str | None = None,
+    state: dict | None = None,
 ) -> None:
     """Log a failure to failures.jsonl and update meta. Never touches solution.py."""
     skill_path = Path(skill_dir)
@@ -48,9 +49,11 @@ def append_failure(
         "code_error": code_error,
         "checker_error": checker_error,
         "llm_suggestion": llm_suggestion,
+        # Pipeline state at the time of the failure: lets retrain re-validate later steps faithfully.
+        "state": state,
     }
     with (skill_path / "failures.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record) + "\n")
+        f.write(json.dumps(record, default=str) + "\n")
 
 
 def load_meta(skill_dir: str) -> dict:

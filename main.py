@@ -6,19 +6,13 @@ from rich.console import Console
 
 load_dotenv()
 from rich.panel import Panel
+from pipeline.agent import DEFAULT_SKILL_PATHS
 from pipeline.runner import run_pipeline
 from pipeline.config import PROVIDER, MODEL
 
 console = Console()
 
-SKILL_PATHS = [
-    "skills/detect_headers",
-    "skills/detect_bottom",
-    "skills/strip_totals",
-    "skills/strip_empty_cols",
-    "skills/extract_clean",
-    "skills/export_clean",
-    ]
+SKILL_PATHS = DEFAULT_SKILL_PATHS
 
 
 def pick_file() -> str:

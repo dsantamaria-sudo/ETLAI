@@ -30,3 +30,5 @@ file_*
 # Generated skill runtime state
 solution.meta.json
 failures.jsonl
+# LangGraph dev server
+.langgraph_api/
