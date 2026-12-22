@@ -32,3 +32,6 @@ solution.meta.json
 failures.jsonl
 # LangGraph dev server
 .langgraph_api/
+
+# Claude Code project instructions (local only)
+CLAUDE.md
