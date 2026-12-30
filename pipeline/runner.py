@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .config import MODEL, PROVIDER
 from .agent import build_pipeline_graph
-from .observability import langgraph_callbacks, trace
+from .observability import langgraph_callbacks, score, trace
 
 
 def run_pipeline(excel_path: str, skill_paths: list[str], max_retries: int = 3) -> dict:
@@ -13,10 +13,16 @@ def run_pipeline(excel_path: str, skill_paths: list[str], max_retries: int = 3) 
         metadata={"excel_file": Path(excel_path).name, "skills": ",".join(Path(p).name for p in skill_paths)},
         tags=[PROVIDER, MODEL],
     ):
-        final = graph.invoke(
-            {"data": {"excel_path": excel_path}},
-            config={"callbacks": langgraph_callbacks(), "run_name": "etl-pipeline"},
-        )
+        try:
+            final = graph.invoke(
+                {"data": {"excel_path": excel_path}},
+                config={"callbacks": langgraph_callbacks(), "run_name": "etl-pipeline"},
+            )
+        except Exception as exc:
+            score("pipeline_ok", False, comment=str(exc), whole_trace=True)
+            raise
+        score("pipeline_ok", True, whole_trace=True)
+        score("llm_steps", sum(step["used_llm"] for step in final["steps"]), whole_trace=True)
     return final["data"]
 
 

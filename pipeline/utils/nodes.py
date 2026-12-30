@@ -11,6 +11,7 @@ from pipeline import cache as cache_module
 from pipeline.config import MODEL, PROVIDER
 from pipeline.execution import _load_checker, _run_cached_code, run_submission
 from pipeline.llm import complete
+from pipeline.observability import score
 from pipeline.skill import extract_section, load_skill
 from pipeline.utils.state import PipelineState, StepState
 from pipeline.utils.tools import MAX_STDOUT_CHARS, SUBMIT_TOOL, TOOLS, abbreviate, dispatch, truncate
@@ -35,7 +36,8 @@ def try_cache(s: StepState) -> dict:
     cached_output, error = _run_cached_code(solution_code, state["excel_path"], state=state)
 
     if error is not None:
-        console.print(f"[bold red][[CACHE MISS]][/bold red] Cached code errored: {error}")
+        console.print(f"[bold red][[CACHE MISS]][/bold red] Cached code errored: {markup_escape(error)}")
+        score("checker_passed", False, comment=error[-500:])
         return {
             "solution_code": solution_code,
             "cache_hit": False,
@@ -46,6 +48,7 @@ def try_cache(s: StepState) -> dict:
     checker = _load_checker(skill_dir)
     if checker is not None:
         ok, reason = checker.check(cached_output, state)
+        score("checker_passed", ok, comment=reason)
         if not ok:
             console.print(f"[bold red][[CACHE MISS]][/bold red] Checker failed: {reason}")
             return {
@@ -184,6 +187,7 @@ def check(s: StepState) -> dict:
             f"[bold red]✗ verification failed[/bold red] [dim](attempt {attempt}/{max_attempts})[/dim]: "
             f"{markup_escape(reason)}"
         )
+    score("checker_passed", ok, comment=reason)
     return {"ok": ok, "check_reason": reason}
 
 
@@ -246,12 +250,16 @@ def make_skill_node(skill_path: str, index: int, total: int, max_attempts: int, 
             f"[bold cyan]Step {index}/{total}: {skill_name}[/bold cyan] [dim]({PROVIDER} / {MODEL})[/dim]"
         )
         result = invoke_step(skill_content, dict(ps["data"]), skill_path, max_attempts=max_attempts)
+        used_llm = not result.get("cache_hit")
+        attempts = result.get("attempt", 0)
+        score("used_llm", used_llm)
+        score("llm_attempts", attempts)
         if not result.get("ok"):
             reason = result.get("check_reason") or "unknown reason"
             console.print(f"[bold red]Last verification failure:[/bold red] {markup_escape(reason)}")
             raise RuntimeError(f"Step '{skill_name}' failed after {max_attempts} attempt(s): {reason}")
         output = result.get("output") or {}
         console.print(f"[bold green]✓ {skill_name}[/bold green] — {markup_escape(json.dumps(abbreviate(output), default=str))}")
-        return {"data": output}
+        return {"data": output, "steps": [{"skill": skill_name, "used_llm": used_llm, "attempts": attempts}]}
 
     return node

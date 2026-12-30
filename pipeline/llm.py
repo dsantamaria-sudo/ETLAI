@@ -11,6 +11,20 @@ from pipeline.config import LLM_OPTIONS, MODEL, client
 from pipeline.observability import llm_call_kwargs
 
 
+# Tokens used by the agent in this process; the evaluation reads the difference between two snapshots.
+_usage = {"calls": 0, "input": 0, "output": 0}
+
+
+def usage_snapshot() -> dict:
+    return dict(_usage)
+
+
+def _count(usage: Any, input_field: str, output_field: str) -> None:
+    _usage["calls"] += 1
+    _usage["input"] += getattr(usage, input_field, None) or 0
+    _usage["output"] += getattr(usage, output_field, None) or 0
+
+
 def complete(messages: list[dict], name: str, *, tools: list | None = None) -> dict:
     """Return the assistant message; it has "tool_calls" when the model wants to run tools."""
     if LLM_OPTIONS:
@@ -22,7 +36,9 @@ def _complete_chat(messages: list[dict], name: str, tools: list | None) -> dict:
     extra: dict = {}
     if tools:
         extra["tools"] = tools
-    choice = client.chat.completions.create(model=MODEL, messages=messages, **extra, **llm_call_kwargs(name)).choices[0]
+    response = client.chat.completions.create(model=MODEL, messages=messages, **extra, **llm_call_kwargs(name))
+    _count(getattr(response, "usage", None), "prompt_tokens", "completion_tokens")
+    choice = response.choices[0]
     if choice.finish_reason == "tool_calls":
         return _tool_call_message(choice.message)
     if choice.finish_reason != "stop":
@@ -58,6 +74,7 @@ def _complete_responses(messages: list[dict], name: str, tools: list | None) -> 
         **extra,
         **llm_call_kwargs(name),
     )
+    _count(response.usage, "input_tokens", "output_tokens")
     if response.status != "completed":
         raise RuntimeError(f"Unexpected response status: {response.status!r} ({response.incomplete_details})")
 

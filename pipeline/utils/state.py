@@ -1,4 +1,5 @@
 """Graph state definitions."""
+import operator
 from typing import Annotated, TypedDict
 
 
@@ -34,3 +35,4 @@ def merge_dicts(left: dict, right: dict) -> dict:
 
 class PipelineState(TypedDict):
     data: Annotated[dict, merge_dicts]
+    steps: Annotated[list, operator.add]   # one {"skill", "used_llm", "attempts"} per finished skill

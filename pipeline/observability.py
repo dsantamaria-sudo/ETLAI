@@ -25,17 +25,43 @@ def langgraph_callbacks() -> list:
     return [CallbackHandler()]
 
 
+def score(name: str, value: bool | float, *, comment: str | None = None, whole_trace: bool = False) -> None:
+    """Attach a score to the current span (a graph node) or to the whole trace. No-op without Langfuse."""
+    if not LANGFUSE_ENABLED:
+        return
+    from langfuse import get_client
+
+    client = get_client()
+    send = client.score_current_trace if whole_trace else client.score_current_span
+    data_type = "BOOLEAN" if isinstance(value, bool) else "NUMERIC"
+    send(name=name, value=float(value), data_type=data_type, comment=comment[:500] if comment else None)
+
+
+@contextmanager
+def session(session_id: str):
+    """Group every trace created inside the block under one Langfuse session."""
+    if not LANGFUSE_ENABLED:
+        yield
+        return
+    from langfuse import propagate_attributes
+
+    with propagate_attributes(session_id=session_id):
+        yield
+
+
 @contextmanager
 def trace(trace_name: str, *, metadata: dict | None = None, tags: list[str] | None = None):
-    """Set trace-level attributes for every span created inside the block, then flush."""
+    """One trace with a root span and trace-level attributes for everything inside the block, then flush."""
     if not LANGFUSE_ENABLED:
         yield
         return
 
     from langfuse import get_client, propagate_attributes
 
+    client = get_client()
     try:
         with propagate_attributes(trace_name=trace_name, metadata=metadata, tags=tags):
-            yield
+            with client.start_as_current_observation(name=trace_name, as_type="chain", input=metadata):
+                yield
     finally:
-        get_client().flush()
+        client.flush()
