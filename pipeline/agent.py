@@ -4,7 +4,7 @@ from langchain_core.runnables.config import var_child_runnable_config
 from langgraph.graph import END, START, StateGraph
 
 from pipeline.config import MODEL, PROVIDER
-from pipeline.observability import langgraph_callbacks, trace
+from pipeline.observability import langgraph_callbacks, trace, trace_output
 from pipeline.utils.nodes import (
     build_prompt,
     check,
@@ -88,7 +88,9 @@ def invoke_step(
 
     # Called outside any graph (e.g. from a script or a test): one trace per step run.
     with trace(f"step:{Path(skill_path).name}", tags=[PROVIDER, MODEL]):
-        return step_graph.invoke(inputs, config={**config, "callbacks": langgraph_callbacks()})
+        result = step_graph.invoke(inputs, config={**config, "callbacks": langgraph_callbacks()})
+        trace_output({"ok": result.get("ok"), "check_reason": result.get("check_reason"), "output": result.get("output")})
+        return result
 
 
 def build_pipeline_graph(skill_paths: list[str], max_attempts: int = 3, checkpointer=None):

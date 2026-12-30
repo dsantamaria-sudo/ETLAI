@@ -1,6 +1,8 @@
 import os
 from contextlib import contextmanager
 
+from pipeline.utils.tools import abbreviate
+
 LANGFUSE_ENABLED = bool(os.environ.get("LANGFUSE_PUBLIC_KEY") and os.environ.get("LANGFUSE_SECRET_KEY"))
 
 
@@ -17,12 +19,55 @@ def llm_call_kwargs(name: str) -> dict:
     return {"name": name} if LANGFUSE_ENABLED else {}
 
 
-def langgraph_callbacks() -> list:
-    if not LANGFUSE_ENABLED:
-        return []
+def _quiet_handler():
+    """Langfuse handler that hides LangGraph plumbing: routing functions and the wrapper run of each graph.
+
+    Graphs always run inside trace() or inside a skill node, so their own wrapper would only repeat that level.
+    Children of a hidden run are attached to its nearest visible ancestor.
+    """
     from langfuse.langchain import CallbackHandler
 
-    return [CallbackHandler()]
+    class QuietHandler(CallbackHandler):
+        def __init__(self):
+            super().__init__()
+            self._hidden: dict = {}  # run_id -> parent_run_id
+
+        def _visible(self, run_id):
+            while run_id in self._hidden:
+                run_id = self._hidden[run_id]
+            return run_id
+
+        def on_chain_start(self, serialized, inputs, *, run_id, parent_run_id=None, **kwargs):
+            name = kwargs.get("name") or ""
+            if parent_run_id is None or name.startswith(("route_after_", "step:")):
+                self._hidden[run_id] = parent_run_id
+                return None
+            parent = self._visible(parent_run_id)
+            return super().on_chain_start(serialized, inputs, run_id=run_id, parent_run_id=parent, **kwargs)
+
+        def on_chain_end(self, outputs, *, run_id, parent_run_id=None, **kwargs):
+            if run_id in self._hidden:
+                return None
+            return super().on_chain_end(outputs, run_id=run_id, parent_run_id=self._visible(parent_run_id), **kwargs)
+
+        def on_chain_error(self, error, *, run_id, parent_run_id=None, **kwargs):
+            if run_id in self._hidden:
+                return None
+            return super().on_chain_error(error, run_id=run_id, parent_run_id=self._visible(parent_run_id), **kwargs)
+
+    return QuietHandler()
+
+
+def langgraph_callbacks() -> list:
+    return [_quiet_handler()] if LANGFUSE_ENABLED else []
+
+
+def trace_output(value) -> None:
+    """Set the output shown on the current trace's root span (long values abbreviated). No-op without Langfuse."""
+    if LANGFUSE_ENABLED:
+        from langfuse import get_client
+
+        get_client().update_current_span(output=abbreviate(value))
 
 
 def score(name: str, value: bool | float, *, comment: str | None = None, whole_trace: bool = False) -> None:

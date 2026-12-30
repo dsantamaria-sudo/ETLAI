@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .config import MODEL, PROVIDER
 from .agent import build_pipeline_graph
-from .observability import langgraph_callbacks, score, trace
+from .observability import langgraph_callbacks, score, trace, trace_output
 
 
 def run_pipeline(excel_path: str, skill_paths: list[str], max_retries: int = 3) -> dict:
@@ -23,6 +23,7 @@ def run_pipeline(excel_path: str, skill_paths: list[str], max_retries: int = 3) 
             raise
         score("pipeline_ok", True, whole_trace=True)
         score("llm_steps", sum(step["used_llm"] for step in final["steps"]), whole_trace=True)
+        trace_output(final["data"])
     return final["data"]
 
 
@@ -41,4 +42,5 @@ def run_graph_interactive(graph, inputs: dict, on_interrupt, *, trace_name: str,
         while result.get("__interrupt__"):
             answer = on_interrupt(result["__interrupt__"][0].value)
             result = graph.invoke(Command(resume=answer), config=config)
+        trace_output({k: result.get(k) for k in ("status", "passed", "total", "score", "iteration") if k in result})
     return result
