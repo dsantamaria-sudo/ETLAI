@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from pipeline.execution import list_test_files, load_case_state
+from pipeline.utils.tools import abbreviate
 
 
 def build_failure_block(failures: list[dict]) -> str:
@@ -63,4 +64,4 @@ def build_validation_cases(skill_dir: str, failure_records: list[dict]) -> list[
 
 
 def format_validation_failures(failures: list[dict]) -> str:
-    return "\n".join(f"- {f['filename']}: output={f['output']}, reason={f['reason']}" for f in failures)
+    return "\n".join(f"- {f['filename']}: output={abbreviate(f['output'])}, reason={f['reason']}" for f in failures)

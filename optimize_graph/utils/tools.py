@@ -5,10 +5,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from pipeline.agent import invoke_step
-from pipeline.config import MODEL, client
+from pipeline.config import LLM_OPTIONS, MODEL, client
 from pipeline.execution import list_test_files, load_case_state
 from pipeline.observability import llm_call_kwargs
 from pipeline.skill import load_skill, replace_section
+from pipeline.utils.tools import abbreviate
 
 
 def instructions_diff(old: str, new: str) -> str:
@@ -81,7 +82,7 @@ def evaluate_skill(skill_path: str) -> dict:
 def propose_instructions(current_instructions: str, failures: list[dict]) -> str:
     """Ask the LLM to rewrite the ## Instructions body so the given failures are fixed."""
     failures_text = "\n\n".join(
-        f"**File:** {f['filename']}\n**Output:** {json.dumps(f['output'], indent=2, default=str)}\n**Reason:** {f['reason']}"
+        f"**File:** {f['filename']}\n**Output:** {json.dumps(abbreviate(f['output']), indent=2, default=str)}\n**Reason:** {f['reason']}"
         for f in failures
     )
     prompt = (
@@ -99,6 +100,6 @@ def propose_instructions(current_instructions: str, failures: list[dict]) -> str
         "- Keep the same general structure and intent; only change what is needed to fix the failures.\n"
     )
     response = client.chat.completions.create(
-        model=MODEL, messages=[{"role": "user", "content": prompt}], **llm_call_kwargs("optimize_instructions")
+        model=MODEL, messages=[{"role": "user", "content": prompt}], **LLM_OPTIONS, **llm_call_kwargs("optimize_instructions")
     )
     return response.choices[0].message.content.strip()

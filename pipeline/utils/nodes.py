@@ -1,19 +1,19 @@
 """Node and routing functions for the step graph, plus the per-skill pipeline node."""
 import json
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 from rich.console import Console
 from rich.markup import escape as markup_escape
 from rich.panel import Panel
 
 from pipeline import cache as cache_module
-from pipeline.config import MODEL, PROVIDER, client
-from pipeline.execution import _extract_last_code, _load_checker, _parse_json_response, _run_cached_code
-from pipeline.observability import llm_call_kwargs
+from pipeline.config import MODEL, PROVIDER
+from pipeline.execution import _load_checker, _run_cached_code, run_submission
+from pipeline.llm import complete
 from pipeline.skill import extract_section, load_skill
 from pipeline.utils.state import PipelineState, StepState
-from pipeline.utils.tools import TOOLS, dispatch
+from pipeline.utils.tools import MAX_STDOUT_CHARS, SUBMIT_TOOL, TOOLS, abbreviate, dispatch, truncate
 
 console = Console()
 
@@ -78,8 +78,17 @@ def build_prompt(s: StepState) -> dict:
     instructions = override if override is not None else extract_section(s["skill_content"], "Instructions")
     system_prompt = (
         f"{instructions}\n\n"
-        f"Always use the variable `excel_path` to reference the Excel file. Never hardcode file paths.\n\n"
-        f"## Current state\n{json.dumps(s['state'], indent=2)}"
+        "## How to answer\n"
+        "Explore the file with `run_python`, then deliver the answer by calling `submit_solution` with a Python script. "
+        "Never write the result yourself: where the instructions say to return a JSON object, the script must print it, "
+        "complete, with `print(json.dumps(result, default=str))`.\n"
+        "- `excel_path` and `state` are already defined in both tools. Read values from `state`; never hardcode file "
+        "paths, row numbers or data, because the script will be reused on other files.\n"
+        "- The script starts from scratch: it cannot use variables or files created while exploring.\n"
+        "- Row and column indices are 0-based, as in `pd.read_excel(excel_path, header=None)`.\n\n"
+        "## Current state\n"
+        "Long values are abbreviated here; the `state` variable has them complete.\n"
+        f"{json.dumps(abbreviate(s['state']), indent=2, default=str)}"
     )
 
     if s.get("solution_code") is not None and s.get("failure_reason") is not None:
@@ -101,77 +110,61 @@ def build_prompt(s: StepState) -> dict:
     }
 
 
-def _assistant_message_dict(message: Any) -> dict:
-    """Plain-dict copy of an assistant tool-call message, so the state stays checkpoint-serializable.
-
-    model_dump keeps provider extras (e.g. MiniMax reasoning fields) that the next request may need.
-    """
-    if hasattr(message, "model_dump"):
-        return message.model_dump(exclude_none=True)
+def llm_agent(s: StepState) -> dict:
+    message = complete(s["messages"], "llm_agent", tools=TOOLS)
     return {
-        "role": "assistant",
-        "content": message.content,
-        "tool_calls": [
-            {"id": tc.id, "type": "function", "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
-            for tc in message.tool_calls
-        ],
+        "messages": s["messages"] + [message],
+        "finish_reason": "tool_calls" if message.get("tool_calls") else "stop",
     }
 
 
-def llm_agent(s: StepState) -> dict:
-    response = client.chat.completions.create(
-        model=MODEL, messages=s["messages"], tools=TOOLS, **llm_call_kwargs("llm_agent")
-    )
-    choice = response.choices[0]
-    if choice.finish_reason not in ("tool_calls", "stop"):
-        raise RuntimeError(f"Unexpected finish_reason: {choice.finish_reason!r}")
-
-    if choice.finish_reason == "tool_calls":
-        new_msg = _assistant_message_dict(choice.message)
-    else:
-        new_msg = {"role": "assistant", "content": choice.message.content}
-    return {"messages": s["messages"] + [new_msg], "finish_reason": choice.finish_reason}
-
-
 def route_after_agent(s: StepState) -> str:
-    return "tools" if s["finish_reason"] == "tool_calls" else "finalize"
+    return "tools" if s["finish_reason"] == "tool_calls" else "execute"
 
 
 def run_tools(s: StepState) -> dict:
-    excel_path = s["state"]["excel_path"]
-    assistant_msg = s["messages"][-1]
-    new_messages = []
-    for tool_call in assistant_msg["tool_calls"]:
+    new_messages, submitted = [], None
+    for tool_call in s["messages"][-1]["tool_calls"]:
         name = tool_call["function"]["name"]
-        tool_args = json.loads(tool_call["function"]["arguments"])
         console.print(f"[bold yellow]⚙ tool call:[/bold yellow] {name}")
-        result = dispatch(name, tool_args, excel_path)
-        console.print(Panel(result, title="[bold green]Tool Result[/bold green]", border_style="green"))
+        try:
+            tool_args = json.loads(tool_call["function"]["arguments"])
+        except json.JSONDecodeError as exc:
+            result = json.dumps({"error": f"Invalid JSON arguments: {exc}"})
+        else:
+            if name == SUBMIT_TOOL and isinstance(tool_args.get("code"), str):
+                submitted = tool_args["code"]
+                result = "Script received. It will now be executed and validated."
+            elif name == SUBMIT_TOOL:
+                result = json.dumps({"error": "Missing required argument: code"})
+            else:
+                result = dispatch(name, tool_args, s["state"]["excel_path"], state=s["state"])
+        console.print(Panel(markup_escape(result), title="[bold green]Tool Result[/bold green]", border_style="green"))
         new_messages.append({"role": "tool", "tool_call_id": tool_call["id"], "content": result})
-    return {"messages": s["messages"] + new_messages}
+    return {"messages": s["messages"] + new_messages, "submitted_code": submitted}
 
 
-def finalize(s: StepState) -> dict:
-    messages = s["messages"] + [
-        {"role": "user", "content": "Now return your answer as a JSON object only, no extra text."}
-    ]
-    final = client.chat.completions.create(
-        model=MODEL,
-        messages=messages,
-        response_format={"type": "json_object"},
-        **llm_call_kwargs("finalize_json"),
+def route_after_tools(s: StepState) -> str:
+    return "execute" if s.get("submitted_code") else "llm_agent"
+
+
+def execute(s: StepState) -> dict:
+    """Run the submitted script. Its output goes straight to the pipeline state; the model never retypes it."""
+    code = s.get("submitted_code")
+    if not code:
+        return {"output": None, "check_reason": f"No script was submitted. Deliver the answer by calling `{SUBMIT_TOOL}`."}
+
+    output, error = run_submission(code, s["state"]["excel_path"], s["state"])
+    if error is not None:
+        return {"output": None, "check_reason": truncate(error, MAX_STDOUT_CHARS)}
+    console.print(
+        Panel(
+            markup_escape(json.dumps(abbreviate(output), indent=2, default=str)),
+            title="[bold magenta]Step Output[/bold magenta]",
+            border_style="magenta",
+        )
     )
-    raw = final.choices[0].message.content
-    messages = messages + [{"role": "assistant", "content": raw}]
-
-    try:
-        output = _parse_json_response(raw)
-    except RuntimeError as exc:
-        console.print(f"[bold red]✗ malformed JSON:[/bold red] {markup_escape(str(exc))}")
-        return {"messages": messages, "output": None, "check_reason": str(exc)}
-
-    console.print(Panel(json.dumps(output, indent=2), title="[bold magenta]Step Output[/bold magenta]", border_style="magenta"))
-    return {"messages": messages, "output": output}
+    return {"output": output}
 
 
 def check(s: StepState) -> dict:
@@ -202,17 +195,18 @@ def route_after_check(s: StepState) -> str:
 
 def retry(s: StepState) -> dict:
     hint = (
-        f"Your previous answer failed validation: {s['check_reason']}\n"
-        "Investigate again with the tools if needed and fix the problem."
+        f"Your script failed validation: {s['check_reason']}\n"
+        "Investigate again with the tools if needed, fix the script and submit it again."
     )
     return {
         "attempt": s["attempt"] + 1,
+        "submitted_code": None,
         "messages": s["messages"] + [{"role": "user", "content": hint}],
     }
 
 
 def persist(s: StepState) -> dict:
-    last_code = _extract_last_code(s["messages"])
+    last_code = s.get("submitted_code")
     if s.get("skip_cache"):
         return {"last_code": last_code}
 
@@ -257,7 +251,7 @@ def make_skill_node(skill_path: str, index: int, total: int, max_attempts: int, 
             console.print(f"[bold red]Last verification failure:[/bold red] {markup_escape(reason)}")
             raise RuntimeError(f"Step '{skill_name}' failed after {max_attempts} attempt(s): {reason}")
         output = result.get("output") or {}
-        console.print(f"[bold green]✓ {skill_name}[/bold green] — {json.dumps(output, default=str)}")
+        console.print(f"[bold green]✓ {skill_name}[/bold green] — {markup_escape(json.dumps(abbreviate(output), default=str))}")
         return {"data": output}
 
     return node

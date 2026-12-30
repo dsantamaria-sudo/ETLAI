@@ -1,7 +1,7 @@
-"""Execution helpers shared by the step graph: checker loading, JSON parsing, code execution."""
+"""Execution helpers shared by the graphs: checker loading, code execution, test-case validation."""
+import ast
 import importlib.util
 import json
-import re
 from pathlib import Path
 
 from .utils.tools import run_python
@@ -15,65 +15,6 @@ def _load_checker(skill_path: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-
-
-def _parse_json_response(raw: str) -> dict:
-    """Parse a JSON dict from model output that may contain multiple concatenated objects."""
-    raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL)
-    raw = re.sub(r"```(?:json)?\s*([\s\S]*?)```", r"\1", raw)
-    raw = raw.strip()
-
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        pass
-
-    decoder = json.JSONDecoder()
-    pos, candidates = 0, []
-    while pos < len(raw):
-        while pos < len(raw) and raw[pos] in " \t\n\r":
-            pos += 1
-        if pos >= len(raw):
-            break
-        try:
-            obj, pos = decoder.raw_decode(raw, pos)
-            if isinstance(obj, dict):
-                candidates.append(obj)
-        except json.JSONDecodeError:
-            pos += 1
-
-    non_code = [c for c in candidates if set(c.keys()) != {"code"}]
-    if non_code:
-        return non_code[-1]
-    if candidates:
-        return candidates[-1]
-    raise RuntimeError(f"Model returned malformed JSON: {raw!r}")
-
-
-def _extract_last_code(messages: list) -> str | None:
-    last_code = None
-    for msg in messages:
-        tool_calls = None
-        if hasattr(msg, "tool_calls"):
-            tool_calls = msg.tool_calls
-        elif isinstance(msg, dict):
-            tool_calls = msg.get("tool_calls")
-
-        if not tool_calls:
-            continue
-        for tc in tool_calls:
-            if hasattr(tc, "function"):
-                name = tc.function.name
-                args_str = tc.function.arguments
-            else:
-                name = tc.get("function", {}).get("name")
-                args_str = tc.get("function", {}).get("arguments", "{}")
-            if name == "run_python":
-                try:
-                    last_code = json.loads(args_str).get("code")
-                except (json.JSONDecodeError, AttributeError):
-                    pass
-    return last_code
 
 
 def _extract_json_from_text(text: str) -> dict | None:
@@ -113,6 +54,29 @@ def _run_cached_code(code: str, excel_path: str, state: dict | None = None) -> t
 def run_code(code: str, excel_path: str, state: dict | None = None) -> tuple[dict | None, str | None]:
     """Execute a Python snippet against an Excel file. Returns (output, error)."""
     return _run_cached_code(code, excel_path, state=state)
+
+
+def run_submission(code: str, excel_path: str, state: dict) -> tuple[dict | None, str | None]:
+    """Execute the script an agent submitted as its answer. Returns (output, error).
+
+    Stricter than run_code: the result must be printed as JSON, and the script must not hardcode the Excel file,
+    because it is going to be saved as solution.py and reused on other files.
+    """
+    file_name = Path(excel_path).name
+    try:
+        strings = [n.value for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    except SyntaxError:
+        strings = []  # run_python reports the error with its traceback
+    if any(file_name in text for text in strings):
+        return None, f"The script hardcodes the file name {file_name!r}. Use the `excel_path` variable instead."
+
+    result = json.loads(run_python(code, excel_path, state=state))
+    if "error" in result:
+        return None, f"The script raised an error:\n{result['error']}"
+    output = _extract_json_from_text(result.get("stdout", ""))
+    if output is None:
+        return None, "The script did not print a JSON object. Finish with print(json.dumps(result, default=str))."
+    return output, None
 
 
 def strip_code_fences(code: str) -> str:

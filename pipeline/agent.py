@@ -8,7 +8,7 @@ from pipeline.observability import langgraph_callbacks, trace
 from pipeline.utils.nodes import (
     build_prompt,
     check,
-    finalize,
+    execute,
     llm_agent,
     make_skill_node,
     persist,
@@ -16,6 +16,7 @@ from pipeline.utils.nodes import (
     route_after_agent,
     route_after_cache,
     route_after_check,
+    route_after_tools,
     run_tools,
     try_cache,
 )
@@ -40,7 +41,7 @@ def build_step_graph():
     g.add_node("build_prompt", build_prompt)
     g.add_node("llm_agent", llm_agent)
     g.add_node("tools", run_tools)
-    g.add_node("finalize", finalize)
+    g.add_node("execute", execute)
     g.add_node("check", check)
     g.add_node("retry", retry)
     g.add_node("persist", persist)
@@ -48,9 +49,9 @@ def build_step_graph():
     g.add_edge(START, "try_cache")
     g.add_conditional_edges("try_cache", route_after_cache, {"hit": END, "miss": "build_prompt"})
     g.add_edge("build_prompt", "llm_agent")
-    g.add_conditional_edges("llm_agent", route_after_agent, {"tools": "tools", "finalize": "finalize"})
-    g.add_edge("tools", "llm_agent")
-    g.add_edge("finalize", "check")
+    g.add_conditional_edges("llm_agent", route_after_agent, {"tools": "tools", "execute": "execute"})
+    g.add_conditional_edges("tools", route_after_tools, {"execute": "execute", "llm_agent": "llm_agent"})
+    g.add_edge("execute", "check")
     g.add_conditional_edges("check", route_after_check, {"persist": "persist", "retry": "retry"})
     g.add_edge("retry", "llm_agent")
     g.add_edge("persist", END)

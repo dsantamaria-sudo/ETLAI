@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from pipeline.execution import list_test_files, load_case_state
+from pipeline.utils.tools import abbreviate
 
 
 def test_cases(skill_dir: str) -> list[dict]:
@@ -14,7 +15,7 @@ def build_synthesis_prompt(instructions: str, solutions: list[dict], failure_inf
     # understands what the right answer is and how the LLM arrived at it
     solutions_text = "\n\n".join(
         f"### {Path(sol['file']).name}\n"
-        f"Correct output: {json.dumps(sol['output'], default=str)}\n\n"
+        f"Correct output: {json.dumps(abbreviate(sol['output']), default=str)}\n\n"
         f"Exploration code:\n```python\n{sol['code']}\n```"
         for sol in solutions
     )
@@ -43,5 +44,5 @@ def build_synthesis_prompt(instructions: str, solutions: list[dict], failure_inf
 
 def format_failures(failures: list[dict]) -> str:
     return "\n".join(
-        f"- {fc['filename']}: output={json.dumps(fc['output'], default=str)}, reason={fc['reason']}" for fc in failures
+        f"- {fc['filename']}: output={json.dumps(abbreviate(fc['output']), default=str)}, reason={fc['reason']}" for fc in failures
     )

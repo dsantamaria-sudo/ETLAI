@@ -10,7 +10,7 @@ from rich.table import Table
 from generalize_graph.utils.state import GeneralizeState
 from generalize_graph.utils.tools import build_synthesis_prompt, format_failures, test_cases
 from pipeline.agent import invoke_step
-from pipeline.config import MODEL, client
+from pipeline.config import LLM_OPTIONS, MODEL, client
 from pipeline.execution import _load_checker, strip_code_fences, validate_code
 from pipeline.observability import llm_call_kwargs
 from pipeline.skill import extract_section, load_skill
@@ -42,8 +42,6 @@ def collect(s: GeneralizeState) -> dict:
 
         if not result.get("ok"):
             console.print(f"  [red]✗ {name}: sin solución válida tras {max_attempts} intentos[/red]")
-        elif not result.get("last_code"):
-            console.print(f"  [yellow]✗ {name}: respuesta válida pero el modelo no generó código[/yellow]")
         else:
             solutions.append({"file": case["excel_path"], "code": result["last_code"], "output": result["output"]})
             console.print(f"  [green]✓[/green] {name}")
@@ -67,7 +65,7 @@ def synthesize(s: GeneralizeState) -> dict:
     instructions = extract_section(load_skill(s["skill_path"]), "Instructions")
     prompt = build_synthesis_prompt(instructions, s["solutions"], s.get("failure_info"))
     response = client.chat.completions.create(
-        model=MODEL, messages=[{"role": "user", "content": prompt}], **llm_call_kwargs("synthesize")
+        model=MODEL, messages=[{"role": "user", "content": prompt}], **LLM_OPTIONS, **llm_call_kwargs("synthesize")
     )
     code = strip_code_fences(response.choices[0].message.content)
     console.print(Panel(markup_escape(code), title="[bold blue]Propuesta solution.py[/bold blue]", border_style="blue"))

@@ -20,6 +20,7 @@ class StepState(TypedDict, total=False):
     messages: list
     finish_reason: str
     attempt: int
+    submitted_code: str | None   # script delivered through submit_solution
     # results
     output: dict | None
     ok: bool

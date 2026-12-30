@@ -9,6 +9,7 @@ from rich.panel import Panel
 from pipeline.agent import DEFAULT_SKILL_PATHS
 from pipeline.runner import run_pipeline
 from pipeline.config import PROVIDER, MODEL
+from pipeline.utils.tools import abbreviate
 
 console = Console()
 
@@ -47,7 +48,7 @@ def main():
         console.print(f"[bold red]Pipeline failed:[/bold red] {e}")
         raise SystemExit(1)
 
-    display_state = {k: v for k, v in final_state.items() if not k.startswith("_")}
+    display_state = {k: abbreviate(v) for k, v in final_state.items() if not k.startswith("_")}
     console.print(Panel(json.dumps(display_state, indent=2), title="[bold green]Final State[/bold green]", expand=False))
 
 
