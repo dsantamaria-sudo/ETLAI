@@ -1,4 +1,11 @@
+import json
 from pathlib import Path
+
+
+def load_expected(state: dict) -> dict:
+    """Ground truth from <excel>.expected.json, or {} when the file has none."""
+    path = Path(state["excel_path"]).with_suffix(".expected.json")
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def is_integer(value, min_val=None) -> tuple[bool, str]:
