@@ -48,6 +48,7 @@ LLM_PROVIDER=openai
 
 OPENAI_API_KEY=sk-...your-key-here...
 # OPENAI_MODEL=gpt-4o          # optional override
+# OPENAI_REASONING_EFFORT=medium   # optional, reasoning models only
 
 # MINIMAX_API_KEY=...           # only needed if LLM_PROVIDER=minimax
 # MINIMAX_MODEL=MiniMax-M2.7
@@ -99,10 +100,13 @@ You (pipeline) ──► LLM: "find the headers"
                    LLM reads output, reasons, calls more tools if needed
                     │
                     ▼  (LLM is satisfied)
+                   submit_solution("...script...")
+                    │
+                    ▼  (pipeline runs the script and checks what it prints)
                    {"header_row": 3, "headers": ["Date", "Amount", ...]}
 ```
 
-The model can write and execute Python code to inspect any part of the spreadsheet. The sandbox pre-loads the most common libraries (`openpyxl`, `pandas`, `json`, `re`, `Path`) so skill code doesn't need explicit imports. It loops — inspect → reason → inspect again — until it has enough information to give a confident answer.
+The model can write and execute Python code to inspect any part of the spreadsheet. Snippets run in the same process as the pipeline (they are **not** isolated, so only process files you trust), with the most common libraries pre-loaded (`openpyxl`, `pandas`, `json`, `re`, `Path`) so skill code doesn't need explicit imports. It loops — inspect → reason → inspect again — until it has enough information to submit a script.
 
 ### Skills Architecture
 
@@ -129,13 +133,13 @@ The pipeline is orchestrated with [LangGraph](https://docs.langchain.com/oss/pyt
 try_cache ──hit──► END
     │ miss
     ▼
-build_prompt ─► llm_agent ◄─► tools (run_python)
-                    │ stop
-                    ▼
-                finalize ─► check ──ok / no retries left──► persist ─► END
-                              │ fail, retries left
-                              ▼
-                            retry (failure reason as hint) ─► llm_agent
+build_prompt ─► llm_agent ◄─► tools (run_python: explore)
+                                │ submit_solution(code)
+                                ▼
+                             execute ─► check ──ok / no retries left──► persist ─► END
+                                          │ fail, retries left
+                                          ▼
+                                        retry (failure reason as hint) ─► llm_agent
 ```
 
 ```
@@ -145,8 +149,8 @@ build_prompt ─► llm_agent ◄─► tools (run_python)
              checker fails?  → fall through to LLM (with the failed code + reason in the prompt)
    └─ NO  → go to LLM
 
-2. Call LLM → model writes + executes Python → returns JSON answer
-   └─ checker fails (or malformed JSON) → retry with the reason as a hint (main.py: up to 3 attempts)
+2. Call LLM → model explores with run_python → submits a script → the pipeline runs it
+   └─ script crashes, prints no JSON or fails the checker → retry with the reason as a hint (main.py: up to 3 attempts)
    └─ still failing after the last attempt → log to failures.jsonl and stop the pipeline with the reason
 
 3. Persist
@@ -154,8 +158,10 @@ build_prompt ─► llm_agent ◄─► tools (run_python)
          log failure + LLM suggestion to failures.jsonl
          solution.py is NEVER overwritten — use retrain.py to fix it
    └─ no solution.py (first run) and the checker passed:
-         save LLM code as solution.py ✓
+         save the submitted script as solution.py ✓
 ```
+
+**The LLM decides how, the code moves the data.** The agent never writes the result itself: it delivers a script, and what that script prints goes straight into the pipeline state. The model only sees abbreviated values (long lists and outputs are cut), so cost doesn't grow with the number of rows and no data is lost by retyping it.
 
 The model calls themselves use the OpenAI SDK directly inside the nodes; LangGraph only orchestrates. The optimize graph's evaluation calls the step graph with a single attempt so its score reflects one model answer.
 
@@ -163,7 +169,7 @@ The model calls themselves use the OpenAI SDK directly inside the nodes; LangGra
 
 ### Tracing with Langfuse
 
-Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env` to turn it on; without them nothing changes. Each `main.py` run becomes one trace named `etl-pipeline` (tagged with provider and model), with one span per skill and, inside it, the step-graph nodes. Every model call appears as a generation (`llm_agent` / `finalize_json`) with prompt, response, tokens and cost. `optimize.py`, `generalize.py` and `retrain.py` each produce one trace (`optimize`, `generalize`, `retrain`) with their step-graph runs nested inside.
+Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env` to turn it on; without them nothing changes. Each `main.py` run becomes one trace named `etl-pipeline` (tagged with provider and model), with one span per skill and, inside it, the step-graph nodes. Every model call appears as a generation (`llm_agent`) with prompt, response, tokens and cost. `optimize.py`, `generalize.py` and `retrain.py` each produce one trace (`optimize`, `generalize`, `retrain`) with their step-graph runs nested inside.
 
 ### Shared State
 
@@ -201,12 +207,13 @@ etl-pipeline/
 │   ├── utils/
 │   │   ├── state.py         # StepState / PipelineState definitions
 │   │   ├── nodes.py         # Node + routing functions
-│   │   └── tools.py         # run_python tool (executes code for the model)
+│   │   └── tools.py         # run_python / submit_solution tools, output truncation
 │   ├── runner.py            # Public API: run_pipeline / run_graph_interactive
 │   ├── execution.py         # Checker loading, JSON parsing, code execution, test-case validation
 │   ├── observability.py     # Optional Langfuse tracing
 │   ├── skill.py             # Loads and parses SKILL.md files
 │   ├── config.py            # Provider / model configuration
+│   ├── llm.py               # Agent model calls (Chat Completions, or Responses API with reasoning)
 │   ├── cache.py             # solution.py / failures.jsonl helpers
 │   └── validators.py        # Common output validators
 ├── optimize_graph/          # Rewrites a skill's Instructions (human approval via interrupt)
@@ -400,6 +407,6 @@ DEFAULT_SKILL_PATHS = [
 | `langgraph` | Orchestrates the pipeline and the per-step agent/retry loop |
 | `langfuse` | Optional tracing of graph nodes and LLM calls (tokens, cost, latency) |
 | `openpyxl` | Reads/writes `.xlsx` files |
-| `pandas` | Data manipulation in the Python sandbox |
+| `pandas` | Data manipulation in the code the model writes |
 | `python-dotenv` | Loads API keys from `.env` |
 | `rich` | Pretty terminal output |
