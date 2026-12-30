@@ -15,3 +15,7 @@ if PROVIDER == "minimax":
 else:
     MODEL = os.environ.get("OPENAI_MODEL", "gpt-5-2025-08-07")
     client = OpenAI()
+
+# Extra options for every chat completion (OpenAI reasoning models only; unset = model default).
+_effort = os.environ.get("OPENAI_REASONING_EFFORT")
+LLM_OPTIONS = {"reasoning_effort": _effort} if _effort and PROVIDER != "minimax" else {}

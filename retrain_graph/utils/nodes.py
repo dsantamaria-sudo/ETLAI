@@ -9,7 +9,7 @@ from rich.panel import Panel
 from rich.syntax import Syntax
 
 from pipeline.cache import load_failures, load_solution
-from pipeline.config import MODEL, client
+from pipeline.config import LLM_OPTIONS, MODEL, client
 from pipeline.execution import _load_checker, strip_code_fences, validate_code
 from pipeline.observability import llm_call_kwargs
 from retrain_graph.utils.state import RetrainState
@@ -50,7 +50,7 @@ def propose(s: RetrainState) -> dict:
     console.rule(f"[bold cyan]Retrain {iteration}/{s.get('max_iterations', 3)}[/bold cyan]")
     prompt = build_retrain_prompt(s["solution"], s["failure_records"], s.get("code"), s.get("validation_feedback"))
     response = client.chat.completions.create(
-        model=MODEL, messages=[{"role": "user", "content": prompt}], **llm_call_kwargs("retrain")
+        model=MODEL, messages=[{"role": "user", "content": prompt}], **LLM_OPTIONS, **llm_call_kwargs("retrain")
     )
     code = strip_code_fences(response.choices[0].message.content)
     console.print(Panel(Syntax(code, "python", theme="monokai"), title="[green]Proposed solution.py[/green]"))
