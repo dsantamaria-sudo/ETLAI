@@ -171,6 +171,16 @@ The model calls themselves use the OpenAI SDK directly inside the nodes; LangGra
 
 Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env` to turn it on; without them nothing changes. Each `main.py` run becomes one trace named `etl-pipeline` (tagged with provider and model), with one span per skill and, inside it, the step-graph nodes. Every model call appears as a generation (`llm_agent`) with prompt, response, tokens and cost. `optimize.py`, `generalize.py` and `retrain.py` each produce one trace (`optimize`, `generalize`, `retrain`) with their step-graph runs nested inside.
 
+Scores attached to the traces:
+
+| Score | Level | Meaning |
+|---|---|---|
+| `checker_passed` | node (`try_cache`, `check`) | The step's checker accepted the output; the comment has the reason when it didn't |
+| `used_llm`, `llm_attempts` | skill | Whether the agent was needed, and how many attempts it took |
+| `pipeline_ok`, `llm_steps` | trace | The run finished, and how many steps needed the LLM |
+
+Traces include the content of the spreadsheets, so only enable them for data you can send to your Langfuse instance.
+
 ### Shared State
 
 Steps run sequentially and share a state dictionary. Each step reads what previous steps found and adds its own results:
@@ -202,6 +212,7 @@ etl-pipeline/
 ├── optimize.py              # CLI → optimize graph
 ├── generalize.py            # CLI → generalize graph
 ├── retrain.py               # CLI → retrain graph
+├── evaluate.py              # CLI → accuracy, tokens and time: solution.py vs. LLM agent
 ├── pipeline/                # ETL pipeline graph (+ shared library)
 │   ├── agent.py             # Builds the graphs; exposes `graph` and `step_graph`
 │   ├── utils/
@@ -210,7 +221,8 @@ etl-pipeline/
 │   │   └── tools.py         # run_python / submit_solution tools, output truncation
 │   ├── runner.py            # Public API: run_pipeline / run_graph_interactive
 │   ├── execution.py         # Checker loading, JSON parsing, code execution, test-case validation
-│   ├── observability.py     # Optional Langfuse tracing
+│   ├── observability.py     # Optional Langfuse tracing and scores
+│   ├── evaluation.py        # Runs a solver on the labelled test files
 │   ├── skill.py             # Loads and parses SKILL.md files
 │   ├── config.py            # Provider / model configuration
 │   ├── llm.py               # Agent model calls (Chat Completions, or Responses API with reasoning)
@@ -230,6 +242,23 @@ etl-pipeline/
 ```
 
 `langgraph.json` registers the five graphs (`etl_pipeline`, `etl_step`, `optimize`, `generalize`, `retrain`) as the LangGraph application structure expects. The CLIs above don't need it; it only matters if you ever run the graphs with the LangGraph CLI (`uv run --with "langgraph-cli[inmem]" langgraph dev`).
+
+---
+
+## Evaluating the skills
+
+```bash
+# Learned solution.py only (free, no LLM calls)
+uv run python evaluate.py
+
+# Compare it with the agent; calls the model
+uv run python evaluate.py --solver both --out results.md
+
+# Smaller run: one skill, some files
+uv run python evaluate.py skills/strip_totals --solver both --files file_1 file_10
+```
+
+Runs each skill on its test files that have an `.expected.json` and reports correct answers, LLM calls, tokens and seconds per file. The agent gets a single attempt and no cache, so the ground truth can't leak through retry hints. Pass `--price-in` / `--price-out` (USD per million tokens) to get the cost. With Langfuse enabled, all the traces of a run are grouped in one session.
 
 ---
 
