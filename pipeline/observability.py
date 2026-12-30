@@ -43,6 +43,8 @@ def _quiet_handler():
                 self._hidden[run_id] = parent_run_id
                 return None
             parent = self._visible(parent_run_id)
+            if parent is None:
+                kwargs.pop("tags", None)  # Langfuse would copy LangGraph's "graph:step:N" to the whole trace
             return super().on_chain_start(serialized, inputs, run_id=run_id, parent_run_id=parent, **kwargs)
 
         def on_chain_end(self, outputs, *, run_id, parent_run_id=None, **kwargs):

@@ -87,7 +87,8 @@ def invoke_step(
         return step_graph.invoke(inputs, config=config)
 
     # Called outside any graph (e.g. from a script or a test): one trace per step run.
-    with trace(f"step:{Path(skill_path).name}", tags=[PROVIDER, MODEL]):
+    metadata = {"skill": Path(skill_path).name, "excel_file": Path(state["excel_path"]).name}
+    with trace(f"step:{metadata['skill']}", metadata=metadata, tags=[PROVIDER, MODEL]):
         result = step_graph.invoke(inputs, config={**config, "callbacks": langgraph_callbacks()})
         trace_output({"ok": result.get("ok"), "check_reason": result.get("check_reason"), "output": result.get("output")})
         return result
