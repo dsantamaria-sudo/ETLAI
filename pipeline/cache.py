@@ -61,13 +61,15 @@ def append_failure(
 def save_correction(skill_dir: str, *, state: dict, output: dict, texts: list[str], code: str | None) -> None:
     """Keep a result the user corrected and accepted as a labelled case, and log it as a failure of solution.py.
 
-    The Excel is copied to <skill>/corrections/ next to its .expected.json, so retrain validates against it.
+    The Excel is copied to <skill>/corrections/ with its .expected.json and .state.json: one more test file from now on.
     """
     source = Path(state["excel_path"])
     folder = Path(skill_dir) / "corrections"
     folder.mkdir(exist_ok=True)
     copy = folder / f"{source.stem}-{uuid.uuid4().hex[:8]}.xlsx"
     shutil.copyfile(source, copy)
+    prior = {k: v for k, v in state.items() if k != "excel_path"}
+    copy.with_suffix(".state.json").write_text(json.dumps(prior, indent=2, default=str), encoding="utf-8")
     copy.with_suffix(".expected.json").write_text(json.dumps(output, indent=2, default=str), encoding="utf-8")
     append_failure(
         skill_dir,

@@ -1,17 +1,11 @@
-import copy
-import io
 import json as _json
 import re as _re
-import sys
-import traceback
-from pathlib import Path
-from types import ModuleType
 
-import openpyxl
-import pandas as pd
 from rich.console import Console
 from rich.markup import escape as markup_escape
 from rich.syntax import Syntax
+
+from pipeline import sandbox
 
 console = Console()
 
@@ -76,55 +70,21 @@ def _clean_code(code: str) -> str:
     return code.strip()
 
 
-def run_python(code: str, excel_path: str, state: dict | None = None) -> str:
-    code = _clean_code(code)
-    stdout_capture = io.StringIO()
-    # One namespace for globals and locals, so functions in the snippet can see its top-level names.
-    injected = {
-        "__builtins__": __builtins__,
-        "openpyxl": openpyxl,
-        "pd": pd,
-        "pandas": pd,
-        "json": _json,
-        "re": _re,
-        "Path": Path,
-        "excel_path": excel_path,
-    }
-    if state is not None:
-        injected["state"] = copy.deepcopy(state)  # a snippet must not modify the pipeline's state
-    namespace = dict(injected)
+def run_python(code: str, excel_path: str, state: dict | None = None, *, keep_outputs: bool = False) -> dict:
+    """Run a script in the sandbox. Returns {"stdout", "locals"} or {"error"}.
 
+    keep_outputs saves the Excel files the script creates next to the original (only for final answers).
+    """
+    code = _clean_code(code)
     console.print("[bold yellow]▶ run_python[/bold yellow]")
     console.print(Syntax(code, "python", theme="monokai", line_numbers=False))
-
-    old_stdout = sys.stdout
-    sys.stdout = stdout_capture
-    try:
-        exec(code, namespace)  # noqa: S102
-    except Exception:
-        sys.stdout = old_stdout
-        error = traceback.format_exc()
-        console.print(f"[red]✗ error:[/red] {error}")
-        return _json.dumps({"error": error})
-    finally:
-        sys.stdout = old_stdout
-
-    output = stdout_capture.getvalue()
-    new_vars = {
-        k: v
-        for k, v in namespace.items()
-        if k not in injected and not k.startswith("_") and not callable(v) and not isinstance(v, ModuleType)
-    }
-
-    result: dict = {}
-    if output:
-        result["stdout"] = output
-    if new_vars:
-        result["locals"] = new_vars
-
-    text = _json.dumps(result, default=str)
-    console.print("[bold green]✓ result:[/bold green]", markup_escape(truncate(text, MAX_VALUE_CHARS)))
-    return text
+    result = sandbox.execute(code, excel_path, state, keep_outputs=keep_outputs)
+    if "error" in result:
+        console.print("[red]✗ error:[/red]", markup_escape(result["error"]))
+    else:
+        text = _json.dumps(result, default=str)
+        console.print("[bold green]✓ result:[/bold green]", markup_escape(truncate(text, MAX_VALUE_CHARS)))
+    return result
 
 
 def dispatch(tool_name: str, tool_args: dict, excel_path: str, state: dict | None = None) -> str:
@@ -133,7 +93,7 @@ def dispatch(tool_name: str, tool_args: dict, excel_path: str, state: dict | Non
         return _json.dumps({"error": f"Unknown tool: {tool_name}"})
     if not isinstance(tool_args.get("code"), str):
         return _json.dumps({"error": "Missing required argument: code"})
-    result = _json.loads(run_python(tool_args["code"], excel_path, state=state))
+    result = run_python(tool_args["code"], excel_path, state=state)
     if "error" in result:
         return _json.dumps({"error": truncate(result["error"], MAX_STDOUT_CHARS)}, ensure_ascii=False)
     if "stdout" in result:

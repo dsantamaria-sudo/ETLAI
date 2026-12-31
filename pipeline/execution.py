@@ -37,8 +37,7 @@ def _extract_json_from_text(text: str) -> dict | None:
 
 
 def _run_cached_code(code: str, excel_path: str, state: dict | None = None) -> tuple[dict | None, str | None]:
-    result_str = run_python(code, excel_path, state=state)
-    result = json.loads(result_str)
+    result = run_python(code, excel_path, state=state, keep_outputs=True)
     if "error" in result:
         return None, result["error"]
     # Prefer stdout: model solutions typically do print(json.dumps(output)).
@@ -70,7 +69,7 @@ def run_submission(code: str, excel_path: str, state: dict) -> tuple[dict | None
     if any(file_name in text for text in strings):
         return None, f"The script hardcodes the file name {file_name!r}. Use the `excel_path` variable instead."
 
-    result = json.loads(run_python(code, excel_path, state=state))
+    result = run_python(code, excel_path, state=state, keep_outputs=True)
     if "error" in result:
         return None, f"The script raised an error:\n{result['error']}"
     output = _extract_json_from_text(result.get("stdout", ""))
@@ -92,7 +91,9 @@ def strip_code_fences(code: str) -> str:
 # ---------------------------------------------------------------------------
 
 def list_test_files(skill_dir: str) -> list[Path]:
-    return sorted((Path(skill_dir) / "optimization" / "test_files").glob("*.xlsx"))
+    """The skill's test files, plus the results that users corrected and accepted in the web demo."""
+    folders = (Path(skill_dir) / "optimization" / "test_files", Path(skill_dir) / "corrections")
+    return [path for folder in folders for path in sorted(folder.glob("*.xlsx"))]
 
 
 def load_case_state(excel_file: Path) -> dict:
@@ -104,6 +105,7 @@ def load_case_state(excel_file: Path) -> dict:
             state.update(json.loads(state_file.read_text(encoding="utf-8")))
         except json.JSONDecodeError:
             pass
+    state["excel_path"] = str(excel_file)
     return state
 
 
