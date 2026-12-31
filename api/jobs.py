@@ -71,6 +71,7 @@ def reply(job_dir: Path, answer: dict) -> bool:
 
 def _run(job_dir: Path) -> None:
     error = "El proceso terminó de forma inesperada."
+    already = len(read_events(job_dir))
     try:
         with (job_dir / "worker.log").open("a", encoding="utf-8") as log:
             subprocess.run(
@@ -84,7 +85,8 @@ def _run(job_dir: Path) -> None:
             )
     except subprocess.TimeoutExpired:
         error = f"El proceso superó el límite de {TIMEOUT_SECONDS // 60} minutos."
-    if read_events(job_dir)[-1]["type"] not in FINAL_EVENTS | PAUSE_EVENTS:
+    # Look at everything this run wrote, not just the last event: a quick user may have replied already.
+    if not any(e["type"] in FINAL_EVENTS | PAUSE_EVENTS for e in read_events(job_dir)[already:]):
         add_event(job_dir, {"type": "error", "message": error})
 
 
