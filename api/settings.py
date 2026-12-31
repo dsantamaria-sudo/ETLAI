@@ -16,6 +16,8 @@ CONTACT = os.environ.get("ETLAI_CONTACT", "")  # shown in the privacy notice
 # Azure Table Storage endpoint for the usage records (https://<account>.table.core.windows.net), read with the app's
 # managed identity. Empty: a local file.
 TABLE_ENDPOINT = os.environ.get("ETLAI_TABLE_ENDPOINT", "")
+# Where paused and finished jobs are kept, in the same storage account unless told otherwise.
+BLOB_ENDPOINT = os.environ.get("ETLAI_BLOB_ENDPOINT") or TABLE_ENDPOINT.replace(".table.", ".blob.")
 
 ALLOWED_HOSTS = ["127.0.0.1", "localhost", *filter(None, os.environ.get("ETLAI_ALLOWED_HOSTS", "").split(","))]
 if os.environ.get("CONTAINER_APP_NAME") and os.environ.get("CONTAINER_APP_ENV_DNS_SUFFIX"):  # set by Azure

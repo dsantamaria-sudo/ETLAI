@@ -36,8 +36,8 @@ def from_our_page(x_etlai: str | None = Header(default=None)) -> None:
 
 
 def job_folder(job_id: uuid.UUID) -> Path:
-    folder = jobs.JOBS_DIR / job_id.hex
-    if not folder.is_dir():
+    folder = jobs.find(job_id.hex)
+    if folder is None:
         raise HTTPException(404, "This job doesn't exist or has been deleted.")
     return folder
 

@@ -230,6 +230,7 @@ etl-pipeline/
 │   ├── jobs.py              #   Queue, job folders and events
 │   ├── settings.py          #   Settings and limits, from environment variables
 │   ├── usage.py             #   Uploads per email and per day
+│   ├── archive.py           #   Copies of the jobs in Azure Blob Storage
 │   ├── worker.py            #   Runs the pipeline for one job, in its own process
 │   └── static/              #   Deep Chat page
 ├── pipeline/                # ETL pipeline graph (+ shared library)
@@ -302,9 +303,10 @@ browser ──upload──► api/server.py ──► queue ──► api/worker
 | `ETLAI_FIXES_PER_FILE` | 3 | Corrections, which call the model |
 | `ETLAI_CONTACT` | | Contact shown in the privacy notice |
 | `ETLAI_TABLE_ENDPOINT` | | Azure Table Storage for the usage records, read with the app's managed identity. Empty: a local file |
+| `ETLAI_BLOB_ENDPOINT` | | Blob Storage for paused and finished jobs, so they survive restarts. Defaults to the same account as the table |
 | `ETLAI_ALLOWED_HOSTS` | | Extra host names, comma separated. The Azure Container Apps one is added by itself |
 
-Emails are deleted after 90 days. Run a single replica: the limits and the queue live in one process.
+The managed identity needs the roles *Storage Table Data Contributor* and *Storage Blob Data Contributor*. Emails are deleted after 90 days; add a lifecycle rule in the storage account to delete the `jobs` blobs after one day even if nobody visits. Run a single replica: the limits and the queue live in one process.
 
 ---
 
@@ -500,7 +502,7 @@ DEFAULT_SKILL_PATHS = [
 | `langgraph-checkpoint-sqlite` | Lets a run in the web demo wait for the user's review |
 | `langfuse` | Optional tracing of graph nodes and LLM calls (tokens, cost, latency) |
 | `fastapi`, `uvicorn`, `python-multipart` | Web demo |
-| `azure-data-tables`, `azure-identity` | Usage records of the deployed demo |
+| `azure-data-tables`, `azure-storage-blob`, `azure-identity` | Usage records and saved jobs of the deployed demo |
 | `openpyxl` | Reads/writes `.xlsx` files |
 | `pandas` | Data manipulation in the code the model writes |
 | `python-dotenv` | Loads API keys from `.env` |

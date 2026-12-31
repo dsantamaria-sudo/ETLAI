@@ -7,6 +7,8 @@ jobs/<id>/<file>.xlsx     the upload
 jobs/<id>/events.jsonl    progress, one JSON event per line (written by api/worker.py, read by the API)
 jobs/<id>/graph.sqlite    LangGraph checkpoint: the run while it waits for the user's review
 jobs/<id>/worker.log      console output of the pipeline
+
+When deployed, api/archive.py keeps a copy of each folder, because the container's disk doesn't survive a restart.
 """
 import json
 import os
@@ -19,6 +21,7 @@ import time
 from pathlib import Path
 
 from api import settings
+from api.archive import Archive, log
 
 ROOT = Path(__file__).resolve().parent.parent
 JOBS_DIR = ROOT / "jobs"
@@ -29,6 +32,7 @@ PAUSE_EVENTS = {"review"}
 
 _pending: queue.Queue[Path] = queue.Queue()
 _reply_lock = threading.Lock()
+_archive: Archive | None = None
 
 
 def add_event(job_dir: Path, event: dict) -> None:
@@ -53,6 +57,14 @@ def output_file(job_dir: Path) -> Path | None:
         return None
     path = Path(done["output_path"]).resolve()
     return path if path.is_relative_to(job_dir.resolve()) and path.is_file() else None
+
+
+def find(job_id: str) -> Path | None:
+    """The job's folder, brought back from the archive if the app restarted since."""
+    job_dir = JOBS_DIR / job_id
+    if job_dir.is_dir() or (_archive is not None and _archive.restore(job_dir)):
+        return job_dir
+    return None
 
 
 def submit(job_dir: Path) -> None:
@@ -107,16 +119,26 @@ def _loop() -> None:
             _run(job_dir)
         except Exception as exc:  # noqa: BLE001 - one broken job must not stop the queue
             add_event(job_dir, {"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+        if _archive is not None:
+            try:
+                _archive.save(job_dir)
+            except Exception as exc:  # noqa: BLE001 - the job itself is fine
+                log.warning("Could not archive job %s: %s", job_dir.name, exc)
 
 
 def _delete_old_jobs() -> None:
     for old in JOBS_DIR.iterdir():
         if old.is_dir() and time.time() - old.stat().st_mtime > KEEP_SECONDS:
             shutil.rmtree(old, ignore_errors=True)
+    if _archive is not None:
+        _archive.delete_older_than(KEEP_SECONDS)
 
 
 def start() -> None:
     """Delete old jobs and start the single worker thread."""
+    global _archive
     JOBS_DIR.mkdir(exist_ok=True)
+    if settings.PUBLIC and settings.BLOB_ENDPOINT:
+        _archive = Archive.connect(settings.BLOB_ENDPOINT)
     _delete_old_jobs()
     threading.Thread(target=_loop, daemon=True, name="etl-jobs").start()
