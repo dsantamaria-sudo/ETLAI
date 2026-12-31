@@ -1,8 +1,13 @@
 import json
+import os
 import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+# ETLAI_LEARN=0 (public demo): use the learned code, but let nothing a stranger does change or feed it.
+LEARNING = os.environ.get("ETLAI_LEARN", "1") != "0"
 
 
 def load_solution(skill_dir: str) -> str | None:
@@ -14,6 +19,8 @@ def load_solution(skill_dir: str) -> str | None:
 
 def save_solution(skill_dir: str, code: str) -> None:
     """Write solution.py and record a success in meta. Only called on success or first-time save."""
+    if not LEARNING:
+        return
     skill_path = Path(skill_dir)
     meta = load_meta(skill_dir)
 
@@ -37,6 +44,8 @@ def append_failure(
     state: dict | None = None,
 ) -> None:
     """Log a failure to failures.jsonl and update meta. Never touches solution.py."""
+    if not LEARNING:
+        return
     skill_path = Path(skill_dir)
     meta = load_meta(skill_dir)
 
@@ -63,6 +72,8 @@ def save_correction(skill_dir: str, *, state: dict, output: dict, texts: list[st
 
     The Excel is copied to <skill>/corrections/ with its .expected.json and .state.json: one more test file from now on.
     """
+    if not LEARNING:
+        return
     source = Path(state["excel_path"])
     folder = Path(skill_dir) / "corrections"
     folder.mkdir(exist_ok=True)

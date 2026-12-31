@@ -34,8 +34,9 @@ DEFAULT_SKILL_PATHS = [
     "skills/export_clean",
 ]
 
-# Each tool round-trip costs two supersteps (llm_agent + tools); leave plenty of headroom.
-STEP_RECURSION_LIMIT = 200
+# Each tool round-trip costs two supersteps (llm_agent + tools). A step normally needs 2 to 6 model calls; this allows
+# about 35, so a confused or manipulated agent can't spend without limit.
+STEP_RECURSION_LIMIT = 80
 
 
 def build_step_graph():

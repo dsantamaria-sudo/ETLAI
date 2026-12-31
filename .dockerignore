@@ -1,0 +1,13 @@
+# Only what the demo needs. Never secrets or anyone's spreadsheets.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!pipeline
+!api
+!skills
+**/__pycache__
+skills/*/optimization
+skills/*/corrections
+skills/*/failures.jsonl
+skills/*/solution.meta.json

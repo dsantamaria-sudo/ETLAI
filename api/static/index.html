@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,8 +12,24 @@
 <body>
   <header>
     <h1>ETLAI</h1>
-    <p>Limpia un Excel desordenado. Usa código aprendido y, cuando no sirve, un agente escribe uno nuevo.</p>
+    <p>Cleans messy Excel files. It runs learned code and, when that fails, an agent writes new code.</p>
   </header>
   <main><deep-chat id="chat"></deep-chat></main>
+
+  <!-- Public demo only; app.js fills in the numbers and opens it. -->
+  <dialog id="welcome" aria-labelledby="welcome-title">
+    <form method="dialog">
+      <h2 id="welcome-title">Try the demo</h2>
+      <p>You can clean <span id="files-per-email"></span> Excel files. Enter your email to start.</p>
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="email" maxlength="200" required
+             pattern="[^@\s]+@[^@\s]+\.[^@\s]+" title="A full email address, such as ana@company.com">
+      <button type="submit">Start</button>
+      <p class="privacy">Your email is only used to count uploads and to know who tried the demo. It is deleted after
+        <span id="email-days"></span> days. <span id="contact"></span></p>
+      <p class="privacy">The content of the file may be sent to OpenAI (the model) and Langfuse (technical logs). Files are
+        deleted within 24 hours. Please don't upload personal or confidential data.</p>
+    </form>
+  </dialog>
 </body>
 </html>

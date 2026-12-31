@@ -228,6 +228,8 @@ etl-pipeline/
 ├── api/                     # Web demo
 │   ├── server.py            #   FastAPI endpoints
 │   ├── jobs.py              #   Queue, job folders and events
+│   ├── settings.py          #   Settings and limits, from environment variables
+│   ├── usage.py             #   Uploads per email and per day
 │   ├── worker.py            #   Runs the pipeline for one job, in its own process
 │   └── static/              #   Deep Chat page
 ├── pipeline/                # ETL pipeline graph (+ shared library)
@@ -287,7 +289,22 @@ browser ──upload──► api/server.py ──► queue ──► api/worker
 - **Corrections apply only to that file.** Once you accept the result, each one is also stored as a labelled case in `skills/<name>/corrections/` and logged in `failures.jsonl`, so `retrain.py` can learn from it, with your approval.
 - Files are processed one at a time, with a 10-minute limit per run.
 - `jobs/` keeps the uploads and results for up to 24 hours; older ones are deleted when the server starts. Accepted corrections keep a copy of the Excel until you delete it.
-- **It only listens on localhost**: there are no user accounts yet, and every correction calls the model.
+- By default it only listens on localhost, without limits. The public mode below is what gets deployed.
+
+### Public mode
+
+`ETLAI_PUBLIC=1` prepares the demo for strangers: visitors give an email first, usage is limited, and nothing they do is learned (`failures.jsonl`, corrections and `solution.py` are never written). The `Dockerfile` runs it this way, as a user without privileges.
+
+| Variable | Default | |
+|---|---|---|
+| `ETLAI_FILES_PER_EMAIL` | 2 | The email isn't verified, so this is only a courtesy limit |
+| `ETLAI_FILES_PER_DAY` | 5 | For the whole demo (UTC day): this is what bounds the cost |
+| `ETLAI_FIXES_PER_FILE` | 3 | Corrections, which call the model |
+| `ETLAI_CONTACT` | | Contact shown in the privacy notice |
+| `ETLAI_TABLE_ENDPOINT` | | Azure Table Storage for the usage records, read with the app's managed identity. Empty: a local file |
+| `ETLAI_ALLOWED_HOSTS` | | Extra host names, comma separated. The Azure Container Apps one is added by itself |
+
+Emails are deleted after 90 days. Run a single replica: the limits and the queue live in one process.
 
 ---
 
@@ -483,6 +500,7 @@ DEFAULT_SKILL_PATHS = [
 | `langgraph-checkpoint-sqlite` | Lets a run in the web demo wait for the user's review |
 | `langfuse` | Optional tracing of graph nodes and LLM calls (tokens, cost, latency) |
 | `fastapi`, `uvicorn`, `python-multipart` | Web demo |
+| `azure-data-tables`, `azure-identity` | Usage records of the deployed demo |
 | `openpyxl` | Reads/writes `.xlsx` files |
 | `pandas` | Data manipulation in the code the model writes |
 | `python-dotenv` | Loads API keys from `.env` |

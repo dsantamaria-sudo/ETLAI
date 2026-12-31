@@ -34,7 +34,7 @@ def render_diff(diff: str) -> None:
 
 def ask_approval(payload: dict) -> bool:
     render_diff(payload["diff"])
-    return Confirm.ask(payload.get("question", "¿Aplicar esta versión?"))
+    return Confirm.ask(payload.get("question", "Apply this version?"))
 
 
 def main() -> None:

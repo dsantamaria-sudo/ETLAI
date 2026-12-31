@@ -14,7 +14,7 @@ def check(output: dict, state: dict) -> tuple[bool, str]:
                 return False, f"col_indices: expected {expected['col_indices']}, got {got}"
             return True, ""
 
-    # Fallback: validación estructural
+    # Fallback: structural validation
     ok, msg = is_non_empty_strings_list(output.get("headers"))
     if not ok:
         return False, f"headers: {msg}"

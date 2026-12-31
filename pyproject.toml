@@ -14,4 +14,6 @@ dependencies = [
     "uvicorn>=0.32",
     "python-multipart>=0.0.18",
     "langgraph-checkpoint-sqlite>=3.0",
+    "azure-data-tables>=12.5",
+    "azure-identity>=1.17",
 ]

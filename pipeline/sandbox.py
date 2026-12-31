@@ -27,7 +27,7 @@ class _Child:
     def __init__(self) -> None:
         self.base = Path(tempfile.mkdtemp(prefix="etlai_sandbox_")).resolve()
         env = {k: os.environ[k] for k in INHERITED if k in os.environ}
-        env.update(TEMP=str(self.base), TMP=str(self.base), TMPDIR=str(self.base))
+        env.update(TEMP=str(self.base), TMP=str(self.base), TMPDIR=str(self.base), OPENBLAS_NUM_THREADS="1")
         self.process = subprocess.Popen(
             [sys.executable, "-I", "-X", "utf8", str(CHILD), str(self.base)],
             cwd=self.base,

@@ -18,6 +18,8 @@ import threading
 import time
 from pathlib import Path
 
+from api import settings
+
 ROOT = Path(__file__).resolve().parent.parent
 JOBS_DIR = ROOT / "jobs"
 TIMEOUT_SECONDS = 600
@@ -58,33 +60,40 @@ def submit(job_dir: Path) -> None:
     _pending.put(job_dir)
 
 
-def reply(job_dir: Path, answer: dict) -> bool:
+class TooManyFixes(Exception):
+    pass
+
+
+def reply(job_dir: Path, answer: dict, max_fixes: int | None = None) -> bool:
     """Continue a paused job with the user's answer. False if it isn't waiting for one (e.g. a double click)."""
     with _reply_lock:
         events = read_events(job_dir)
         if not events or events[-1]["type"] not in PAUSE_EVENTS:
             return False
+        fixes = sum(e["type"] == "reply" and e["action"] == "fix" for e in events)
+        if answer["action"] == "fix" and max_fixes is not None and fixes >= max_fixes:
+            raise TooManyFixes
         add_event(job_dir, {"type": "reply", **answer})
     _pending.put(job_dir)
     return True
 
 
 def _run(job_dir: Path) -> None:
-    error = "El proceso terminó de forma inesperada."
+    error = "The process ended unexpectedly."
     already = len(read_events(job_dir))
     try:
         with (job_dir / "worker.log").open("a", encoding="utf-8") as log:
             subprocess.run(
                 [sys.executable, "-m", "api.worker", str(job_dir)],
                 cwd=ROOT,
-                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                env={**os.environ, "PYTHONIOENCODING": "utf-8", **({"ETLAI_LEARN": "0"} if settings.PUBLIC else {})},
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 timeout=TIMEOUT_SECONDS,
                 check=False,
             )
     except subprocess.TimeoutExpired:
-        error = f"El proceso superó el límite de {TIMEOUT_SECONDS // 60} minutos."
+        error = f"The process exceeded the {TIMEOUT_SECONDS // 60}-minute limit."
     # Look at everything this run wrote, not just the last event: a quick user may have replied already.
     if not any(e["type"] in FINAL_EVENTS | PAUSE_EVENTS for e in read_events(job_dir)[already:]):
         add_event(job_dir, {"type": "error", "message": error})
@@ -94,15 +103,20 @@ def _loop() -> None:
     while True:
         job_dir = _pending.get()
         try:
+            _delete_old_jobs()
             _run(job_dir)
         except Exception as exc:  # noqa: BLE001 - one broken job must not stop the queue
             add_event(job_dir, {"type": "error", "message": f"{type(exc).__name__}: {exc}"})
 
 
-def start() -> None:
-    """Delete old jobs and start the single worker thread."""
-    JOBS_DIR.mkdir(exist_ok=True)
+def _delete_old_jobs() -> None:
     for old in JOBS_DIR.iterdir():
         if old.is_dir() and time.time() - old.stat().st_mtime > KEEP_SECONDS:
             shutil.rmtree(old, ignore_errors=True)
+
+
+def start() -> None:
+    """Delete old jobs and start the single worker thread."""
+    JOBS_DIR.mkdir(exist_ok=True)
+    _delete_old_jobs()
     threading.Thread(target=_loop, daemon=True, name="etl-jobs").start()

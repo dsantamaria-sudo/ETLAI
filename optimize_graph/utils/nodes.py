@@ -46,7 +46,7 @@ def evaluate(s: OptimizeState) -> dict:
 
     update = {"iteration": iteration, "current_instructions": current_instructions, **result}
     if result["score"] >= target:
-        console.print("[bold green]Ya está optimizado. Saliendo.[/bold green]")
+        console.print("[bold green]Already optimized. Done.[/bold green]")
         update["status"] = "optimized"
     return update
 
@@ -79,12 +79,12 @@ def review(s: OptimizeState) -> dict:
             "iteration": s["iteration"],
             "score": f"{s['passed']}/{s['total']}",
             "diff": s["diff"],
-            "question": "¿Aplicar esta versión?",
+            "question": "Apply this version?",
         }
     )
     approved = decision.get("approved", False) if isinstance(decision, dict) else bool(decision)
     if not approved:
-        console.print("[yellow]Terminando sin aplicar cambios.[/yellow]")
+        console.print("[yellow]Stopping without applying changes.[/yellow]")
     return {"approved": approved, **({} if approved else {"status": "rejected"})}
 
 
@@ -99,10 +99,10 @@ def apply(s: OptimizeState) -> dict:
     append_result(skill_dir, version=version, score=s["score"], passed=s["passed"], total=s["total"])
     console.print(
         Panel(
-            f"[green]✓[/green] v{version} guardada en [dim]optimization/history/[/dim]\n"
-            f"[green]✓[/green] SKILL.md actualizado\n"
-            f"[green]✓[/green] Entrada añadida a [dim]optimization/results.jsonl[/dim]",
-            title=f"[bold green]Versión v{version} aplicada[/bold green]",
+            f"[green]✓[/green] v{version} saved in [dim]optimization/history/[/dim]\n"
+            f"[green]✓[/green] SKILL.md updated\n"
+            f"[green]✓[/green] Entry added to [dim]optimization/results.jsonl[/dim]",
+            title=f"[bold green]Version v{version} applied[/bold green]",
             border_style="green",
         )
     )

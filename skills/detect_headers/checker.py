@@ -14,7 +14,7 @@ def check(output: dict, state: dict) -> tuple[bool, str]:
                 return False, f"header_row: expected {expected['header_row']}, got {got}"
             return True, ""
 
-    # Fallback: validación estructural cuando no hay expected
+    # Fallback: structural validation when there is no ground truth
     ok, msg = is_integer(output.get("header_row"), min_val=0)
     if not ok:
         return False, f"header_row: {msg}"

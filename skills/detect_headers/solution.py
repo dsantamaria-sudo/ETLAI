@@ -22,13 +22,13 @@ for row_idx in range(min(20, nrows)):
 
 raw_headers = [str(v).strip() if pd.notna(v) else '' for v in df.iloc[best_row].tolist()]
 
-# Filtrar columnas con header vacío
+# Drop columns with an empty header
 valid_columns = [i for i, h in enumerate(raw_headers) if h != '']
 headers = [raw_headers[i] for i in valid_columns]
 
 result = {
     "header_row": best_row,
     "headers": headers,
-    "valid_columns": valid_columns  # útil para los scripts siguientes
+    "valid_columns": valid_columns  # useful for the next scripts
 }
 print(json.dumps(result))
