@@ -1,0 +1,89 @@
+"""Jobs: one folder per uploaded Excel, processed one at a time, each in its own process.
+
+jobs/<id>/<file>.xlsx     the upload
+jobs/<id>/events.jsonl    progress, one JSON event per line (written by api/worker.py, read by the API)
+jobs/<id>/worker.log      console output of the pipeline
+"""
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+JOBS_DIR = ROOT / "jobs"
+TIMEOUT_SECONDS = 600
+KEEP_SECONDS = 24 * 3600
+FINAL_EVENTS = {"done", "error"}
+
+_pending: queue.Queue[Path] = queue.Queue()
+
+
+def add_event(job_dir: Path, event: dict) -> None:
+    line = json.dumps({"time": time.time(), **event}, default=str, ensure_ascii=False)
+    with (job_dir / "events.jsonl").open("a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def read_events(job_dir: Path) -> list[dict]:
+    path = job_dir / "events.jsonl"
+    if not path.exists():
+        return []
+    # The worker may be in the middle of writing the last line: only complete lines count.
+    lines = path.read_text(encoding="utf-8").split("\n")[:-1]
+    return [json.loads(line) for line in lines]
+
+
+def output_file(job_dir: Path) -> Path | None:
+    """The clean Excel of a finished job. The path was chosen by model-written code, so it must be inside the job."""
+    done = next((e for e in read_events(job_dir) if e["type"] == "done"), None)
+    if done is None:
+        return None
+    path = Path(done["output_path"]).resolve()
+    return path if path.is_relative_to(job_dir.resolve()) and path.is_file() else None
+
+
+def submit(job_dir: Path) -> None:
+    add_event(job_dir, {"type": "queued"})
+    _pending.put(job_dir)
+
+
+def _run(job_dir: Path) -> None:
+    error = "El proceso terminó de forma inesperada."
+    try:
+        with (job_dir / "worker.log").open("w", encoding="utf-8") as log:
+            subprocess.run(
+                [sys.executable, "-m", "api.worker", str(job_dir)],
+                cwd=ROOT,
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=TIMEOUT_SECONDS,
+                check=False,
+            )
+    except subprocess.TimeoutExpired:
+        error = f"El proceso superó el límite de {TIMEOUT_SECONDS // 60} minutos."
+    if not any(e["type"] in FINAL_EVENTS for e in read_events(job_dir)):
+        add_event(job_dir, {"type": "error", "message": error})
+
+
+def _loop() -> None:
+    while True:
+        job_dir = _pending.get()
+        try:
+            _run(job_dir)
+        except Exception as exc:  # noqa: BLE001 - one broken job must not stop the queue
+            add_event(job_dir, {"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+
+
+def start() -> None:
+    """Delete old jobs and start the single worker thread."""
+    JOBS_DIR.mkdir(exist_ok=True)
+    for old in JOBS_DIR.iterdir():
+        if old.is_dir() and time.time() - old.stat().st_mtime > KEEP_SECONDS:
+            shutil.rmtree(old, ignore_errors=True)
+    threading.Thread(target=_loop, daemon=True, name="etl-jobs").start()

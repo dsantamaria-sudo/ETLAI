@@ -64,6 +64,18 @@ def langgraph_callbacks() -> list:
     return [_quiet_handler()] if LANGFUSE_ENABLED else []
 
 
+def trace_url() -> str | None:
+    """Link to the current trace in Langfuse, or None when tracing is off or the link can't be built."""
+    if not LANGFUSE_ENABLED:
+        return None
+    from langfuse import get_client
+
+    try:
+        return get_client().get_trace_url()
+    except Exception:  # noqa: BLE001 - a missing link must never break a run
+        return None
+
+
 def trace_output(value) -> None:
     """Set the output shown on the current trace's root span (long values abbreviated). No-op without Langfuse."""
     if LANGFUSE_ENABLED:

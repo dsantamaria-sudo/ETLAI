@@ -213,6 +213,11 @@ etl-pipeline/
 ├── generalize.py            # CLI → generalize graph
 ├── retrain.py               # CLI → retrain graph
 ├── evaluate.py              # CLI → accuracy, tokens and time: solution.py vs. LLM agent
+├── api/                     # Web demo
+│   ├── server.py            #   FastAPI endpoints
+│   ├── jobs.py              #   Queue, job folders and events
+│   ├── worker.py            #   Runs the pipeline for one job, in its own process
+│   └── static/              #   Deep Chat page
 ├── pipeline/                # ETL pipeline graph (+ shared library)
 │   ├── agent.py             # Builds the graphs; exposes `graph` and `step_graph`
 │   ├── utils/
@@ -242,6 +247,26 @@ etl-pipeline/
 ```
 
 `langgraph.json` registers the five graphs (`etl_pipeline`, `etl_step`, `optimize`, `generalize`, `retrain`) as the LangGraph application structure expects. The CLIs above don't need it; it only matters if you ever run the graphs with the LangGraph CLI (`uv run --with "langgraph-cli[inmem]" langgraph dev`).
+
+---
+
+## Web demo
+
+```bash
+uv run python -m api        # then open http://127.0.0.1:8000
+```
+
+A chat page ([Deep Chat](https://deepchat.dev)) on top of a FastAPI service. Attach an `.xlsx`, follow each skill live (learned code, or the agent and why it was needed), and download the clean file, with a link to its Langfuse trace when tracing is on.
+
+```
+browser ──upload──► api/server.py ──► queue ──► api/worker.py (one process per Excel) ──► LangGraph pipeline
+   ▲                                                   │
+   └────────── polls events, downloads result ─────────┘ jobs/<id>/events.jsonl
+```
+
+- Files are processed one at a time, and each run has its own process and a 10-minute limit.
+- `jobs/` keeps the uploads and results for up to 24 hours; older ones are deleted when the server starts.
+- **It only listens on localhost, and must stay that way for now**: the code written by the model runs without isolation.
 
 ---
 
@@ -435,6 +460,7 @@ DEFAULT_SKILL_PATHS = [
 | `openai` | Calls the LLM (OpenAI or MiniMax via OpenAI-compatible API) |
 | `langgraph` | Orchestrates the pipeline and the per-step agent/retry loop |
 | `langfuse` | Optional tracing of graph nodes and LLM calls (tokens, cost, latency) |
+| `fastapi`, `uvicorn`, `python-multipart` | Web demo |
 | `openpyxl` | Reads/writes `.xlsx` files |
 | `pandas` | Data manipulation in the code the model writes |
 | `python-dotenv` | Loads API keys from `.env` |
