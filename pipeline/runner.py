@@ -1,34 +1,68 @@
 """Public entry points. The graphs are built in pipeline.agent (LangGraph)."""
+import uuid
 from pathlib import Path
 from typing import Callable
 
+from langgraph.types import Command
+
 from .config import MODEL, PROVIDER
 from .agent import build_pipeline_graph
-from .observability import langgraph_callbacks, score, trace, trace_output
+from .observability import langgraph_callbacks, score, session, trace, trace_output
+
+
+OnUpdate = Callable[[str | None, str, dict], None]
 
 
 def run_pipeline(
+    excel_path: str, skill_paths: list[str], max_retries: int = 3, on_update: OnUpdate | None = None
+) -> dict:
+    """Run every skill on the file and return the final state. See _stream for on_update."""
+    graph = build_pipeline_graph(skill_paths, max_attempts=max_retries)
+    final, _ = _stream(graph, {"data": {"excel_path": excel_path}}, {}, excel_path, skill_paths, on_update)
+    return final
+
+
+def run_reviewed(
     excel_path: str,
     skill_paths: list[str],
+    checkpointer,
+    thread_id: str,
+    reply: dict | None = None,
     max_retries: int = 3,
-    on_update: Callable[[str | None, str, dict], None] | None = None,
-) -> dict:
-    """Run every skill on the file and return the final state.
+    on_update: OnUpdate | None = None,
+) -> tuple[dict, dict | None]:
+    """Run the pipeline until it needs the user's review, or until the end. Returns (state, review payload or None).
+
+    To continue, call it again with the user's reply (see the review node) and the same checkpointer and thread_id.
+    With a persistent checkpointer that can happen in another process, hours later.
+    """
+    graph = build_pipeline_graph(skill_paths, max_attempts=max_retries, checkpointer=checkpointer, review=True)
+    inputs = {"data": {"excel_path": excel_path}} if reply is None else Command(resume=reply)
+    config = {"configurable": {"thread_id": thread_id}}
+    with session(thread_id):
+        return _stream(graph, inputs, config, excel_path, skill_paths, on_update, reply)
+
+
+def _stream(
+    graph, inputs, config: dict, excel_path: str, skill_paths: list[str], on_update: OnUpdate | None, reply: dict | None = None
+) -> tuple[dict, dict | None]:
+    """Run the graph in one trace. Returns (final data, interrupt payload or None).
 
     on_update(parent, node, update) is called live as each graph node finishes: parent is None for a whole skill
     and the skill's node name for the inner steps of its graph (try_cache, check, retry...).
     """
-    graph = build_pipeline_graph(skill_paths, max_attempts=max_retries)
-    with trace(
-        "etl-pipeline",
-        metadata={"excel_file": Path(excel_path).name, "skills": ",".join(Path(p).name for p in skill_paths)},
-        tags=[PROVIDER, MODEL],
-    ):
+    metadata = {"excel_file": Path(excel_path).name, "skills": ",".join(Path(p).name for p in skill_paths)}
+    if reply is not None:
+        metadata["reply"] = reply
+    with trace("etl-pipeline", metadata=metadata, tags=[PROVIDER, MODEL]):
+        if reply is not None:
+            score("user_accepted", reply.get("action") == "export", comment=reply.get("text"), whole_trace=True)
+        final: dict = {}
+        payload = None
         try:
-            final: dict = {}
             for namespace, mode, chunk in graph.stream(
-                {"data": {"excel_path": excel_path}},
-                config={"callbacks": langgraph_callbacks(), "run_name": "etl-pipeline"},
+                inputs,
+                config={**config, "callbacks": langgraph_callbacks(), "run_name": "etl-pipeline"},
                 stream_mode=["updates", "values"],
                 subgraphs=True,
             ):
@@ -36,16 +70,20 @@ def run_pipeline(
                 if mode == "values":
                     if parent is None:
                         final = chunk
-                elif on_update is not None:
-                    for node, update in chunk.items():
+                    continue
+                for node, update in chunk.items():
+                    if node == "__interrupt__":
+                        payload = update[0].value
+                    elif on_update is not None:
                         on_update(parent, node, update or {})
         except Exception as exc:
             score("pipeline_ok", False, comment=str(exc), whole_trace=True)
             raise
-        score("pipeline_ok", True, whole_trace=True)
-        score("llm_steps", sum(step["used_llm"] for step in final["steps"]), whole_trace=True)
-        trace_output(final["data"])
-    return final["data"]
+        if payload is None:
+            score("pipeline_ok", True, whole_trace=True)
+            score("llm_steps", sum(step["used_llm"] for step in final["steps"]), whole_trace=True)
+        trace_output(payload or final["data"])
+    return final["data"], payload
 
 
 def run_graph_interactive(graph, inputs: dict, on_interrupt, *, trace_name: str, metadata: dict | None = None) -> dict:
@@ -53,10 +91,6 @@ def run_graph_interactive(graph, inputs: dict, on_interrupt, *, trace_name: str,
 
     The graph must be compiled with a checkpointer (an InMemorySaver is enough for a CLI run).
     """
-    import uuid
-
-    from langgraph.types import Command
-
     config = {"configurable": {"thread_id": str(uuid.uuid4())}, "callbacks": langgraph_callbacks(), "run_name": trace_name}
     with trace(trace_name, metadata=metadata, tags=[PROVIDER, MODEL]):
         result = graph.invoke(inputs, config=config)

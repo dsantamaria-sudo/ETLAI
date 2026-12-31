@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 from typing import Callable
 
+import pandas as pd
+from langgraph.types import interrupt
 from rich.console import Console
 from rich.markup import escape as markup_escape
 from rich.panel import Panel
@@ -26,7 +28,13 @@ console = Console()
 def try_cache(s: StepState) -> dict:
     skill_dir = s["skill_path"]
     state = s["state"]
-    solution_code = None if s.get("skip_cache") else cache_module.load_solution(skill_dir)
+    solution_code = s.get("session_code")
+    if solution_code is None and not s.get("skip_cache"):
+        solution_code = cache_module.load_solution(skill_dir)
+
+    if s.get("feedback"):
+        console.print("[bold yellow][[CORRECTION]][/bold yellow] The user asked for changes: calling the agent.")
+        return {"solution_code": solution_code, "cache_hit": False, "failure_reason": "The user rejected its result."}
 
     if solution_code is None:
         console.print("[bold yellow][[CACHE EMPTY]][/bold yellow] No cached solution found.")
@@ -61,7 +69,8 @@ def try_cache(s: StepState) -> dict:
     else:
         console.print("[bold cyan][[CACHE HIT]][/bold cyan] No checker — using cached output.")
 
-    cache_module.save_solution(skill_dir, solution_code)
+    if s.get("session_code") is None:
+        cache_module.save_solution(skill_dir, solution_code)
     return {
         "solution_code": solution_code,
         "cache_hit": True,
@@ -100,6 +109,17 @@ def build_prompt(s: StepState) -> dict:
             f"Reason: {s['failure_reason']}\n\n"
             f"{s['solution_code']}\n\n"
             f"Adjust this solution to handle the current case."
+        )
+
+    if s.get("feedback"):
+        corrections = "\n".join(f"- {text}" for text in s["feedback"])
+        system_prompt += (
+            "\n\n## Corrections from the user\n"
+            "The user reviewed the result of this step and says (all of them must hold):\n"
+            f"{corrections}\n\n"
+            "The user sees the file in Excel: rows are numbered from 1 and columns have letters, so Excel row N is "
+            "index N-1 here and column A is index 0. Check in the file what they mean. Prefer a rule that explains the "
+            "correction; if there is none, this time you may refer to specific rows or columns."
         )
 
     console.print(Panel(markup_escape(system_prompt), title="[bold blue]System Prompt[/bold blue]", border_style="blue"))
@@ -211,7 +231,8 @@ def retry(s: StepState) -> dict:
 
 def persist(s: StepState) -> dict:
     last_code = s.get("submitted_code")
-    if s.get("skip_cache"):
+    # Corrections are only recorded once the user accepts the final result (see save_corrections).
+    if s.get("skip_cache") or s.get("feedback") or s.get("session_code"):
         return {"last_code": last_code}
 
     skill_dir = s["skill_path"]
@@ -240,7 +261,28 @@ def persist(s: StepState) -> dict:
 # Pipeline graph node
 # ---------------------------------------------------------------------------
 
-def make_skill_node(skill_path: str, index: int, total: int, max_attempts: int, invoke_step: Callable[..., StepState]):
+# Steps the user can correct in a review. The later ones only copy what these found.
+REVIEWABLE_SKILLS = ("detect_headers", "detect_bottom", "strip_totals", "strip_empty_cols")
+PREVIEW_ROWS = 5
+MAX_REMOVED_SHOWN = 10
+
+
+def step_input(ps: PipelineState, previous: list[str]) -> dict:
+    """The state a skill receives: the initial data plus the outputs of the skills before it.
+
+    Not simply ps["data"], because when a step is repeated after a correction that already has later results.
+    """
+    outputs = ps.get("outputs") or {}
+    produced = {key for output in outputs.values() for key in output}
+    state = {k: v for k, v in ps["data"].items() if k not in produced}
+    for name in previous:
+        state.update(outputs.get(name, {}))
+    return state
+
+
+def make_skill_node(
+    skill_path: str, index: int, total: int, max_attempts: int, invoke_step: Callable[..., StepState], previous: list[str]
+):
     """Build the pipeline node that runs one skill through the step graph."""
     skill_name = Path(skill_path).name
 
@@ -249,17 +291,89 @@ def make_skill_node(skill_path: str, index: int, total: int, max_attempts: int, 
         console.rule(
             f"[bold cyan]Step {index}/{total}: {skill_name}[/bold cyan] [dim]({PROVIDER} / {MODEL})[/dim]"
         )
-        result = invoke_step(skill_content, dict(ps["data"]), skill_path, max_attempts=max_attempts)
+        pending = ps.get("pending")
+        correcting = bool(pending) and pending["skill"] == skill_name
+        feedback = [*(ps.get("feedback") or {}).get(skill_name, []), pending["text"]] if correcting else None
+        result = invoke_step(
+            skill_content,
+            step_input(ps, previous),
+            skill_path,
+            max_attempts=max_attempts,
+            session_code=(ps.get("code") or {}).get(skill_name),
+            feedback=feedback,
+        )
         used_llm = not result.get("cache_hit")
         attempts = result.get("attempt", 0)
         score("used_llm", used_llm)
         score("llm_attempts", attempts)
+        step = {"skill": skill_name, "used_llm": used_llm, "attempts": attempts}
         if not result.get("ok"):
             reason = result.get("check_reason") or "unknown reason"
             console.print(f"[bold red]Last verification failure:[/bold red] {markup_escape(reason)}")
+            if correcting:
+                # Keep the previous result and tell the user, instead of losing the whole run.
+                output = ps["outputs"][skill_name]
+                return {"data": output, "steps": [step], "pending": None, "notice": reason}
             raise RuntimeError(f"Step '{skill_name}' failed after {max_attempts} attempt(s): {reason}")
+
         output = result.get("output") or {}
         console.print(f"[bold green]✓ {skill_name}[/bold green] — {markup_escape(json.dumps(abbreviate(output), default=str))}")
-        return {"data": output, "steps": [{"skill": skill_name, "used_llm": used_llm, "attempts": attempts}]}
+        update = {"data": output, "steps": [step], "outputs": {skill_name: output}}
+        if used_llm and result.get("last_code"):
+            update["code"] = {skill_name: result["last_code"]}
+        if correcting:
+            update.update(feedback={skill_name: feedback}, pending=None, notice=None)
+        return update
 
     return node
+
+
+def review(ps: PipelineState) -> dict:
+    """Show what was found and wait for the user. No side effects: LangGraph re-runs this node on resume.
+
+    Resume with {"action": "export"} or {"action": "fix", "skill": <reviewable skill>, "text": <what is wrong>}.
+    """
+    data = ps["data"]
+    df = pd.read_excel(data["excel_path"], header=None)
+    removed = []
+    for i in data["excluded_rows"][:MAX_REMOVED_SHOWN]:
+        cells = df.iloc[i].dropna().tolist() if i < len(df) else []
+        removed.append({"row": i, "cells": [truncate(str(v), 40) for v in cells[:6]]})
+    decision = interrupt(
+        {
+            "header_row": data["header_row"],
+            "data_end_row": data["data_end_row"],
+            "headers": data["headers"],
+            "row_count": len(data["rows"]),
+            "preview": data["rows"][:PREVIEW_ROWS],
+            "removed": removed,
+            "removed_count": len(data["excluded_rows"]),
+            "corrected": list(ps.get("feedback") or {}),
+            "notice": ps.get("notice"),
+        }
+    )
+    if decision.get("action") != "fix":
+        return {"pending": None}
+    if decision.get("skill") not in REVIEWABLE_SKILLS or not str(decision.get("text") or "").strip():
+        raise ValueError(f"Invalid correction: {decision!r}")
+    return {"pending": {"skill": decision["skill"], "text": decision["text"].strip()}, "notice": None}
+
+
+def make_save_corrections(skill_paths: list[str]):
+    """Build the node that records accepted corrections, so retrain can learn from them later."""
+    names = [Path(p).name for p in skill_paths]
+
+    def save_corrections(ps: PipelineState) -> dict:
+        for skill_name, texts in (ps.get("feedback") or {}).items():
+            position = names.index(skill_name)
+            cache_module.save_correction(
+                skill_paths[position],
+                state=step_input(ps, names[:position]),
+                output=ps["outputs"][skill_name],
+                texts=texts,
+                code=(ps.get("code") or {}).get(skill_name),
+            )
+            console.print(f"[bold cyan][[CORRECTION SAVED]][/bold cyan] {skill_name}: run retrain.py to learn from it.")
+        return {}
+
+    return save_corrections

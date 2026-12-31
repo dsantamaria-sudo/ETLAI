@@ -1,7 +1,11 @@
 """Jobs: one folder per uploaded Excel, processed one at a time, each in its own process.
 
+When the graph pauses for the review the process ends, so a user who takes their time doesn't block the queue.
+The reply starts another process that continues from the checkpoint.
+
 jobs/<id>/<file>.xlsx     the upload
 jobs/<id>/events.jsonl    progress, one JSON event per line (written by api/worker.py, read by the API)
+jobs/<id>/graph.sqlite    LangGraph checkpoint: the run while it waits for the user's review
 jobs/<id>/worker.log      console output of the pipeline
 """
 import json
@@ -19,8 +23,10 @@ JOBS_DIR = ROOT / "jobs"
 TIMEOUT_SECONDS = 600
 KEEP_SECONDS = 24 * 3600
 FINAL_EVENTS = {"done", "error"}
+PAUSE_EVENTS = {"review"}
 
 _pending: queue.Queue[Path] = queue.Queue()
+_reply_lock = threading.Lock()
 
 
 def add_event(job_dir: Path, event: dict) -> None:
@@ -52,10 +58,21 @@ def submit(job_dir: Path) -> None:
     _pending.put(job_dir)
 
 
+def reply(job_dir: Path, answer: dict) -> bool:
+    """Continue a paused job with the user's answer. False if it isn't waiting for one (e.g. a double click)."""
+    with _reply_lock:
+        events = read_events(job_dir)
+        if not events or events[-1]["type"] not in PAUSE_EVENTS:
+            return False
+        add_event(job_dir, {"type": "reply", **answer})
+    _pending.put(job_dir)
+    return True
+
+
 def _run(job_dir: Path) -> None:
     error = "El proceso terminó de forma inesperada."
     try:
-        with (job_dir / "worker.log").open("w", encoding="utf-8") as log:
+        with (job_dir / "worker.log").open("a", encoding="utf-8") as log:
             subprocess.run(
                 [sys.executable, "-m", "api.worker", str(job_dir)],
                 cwd=ROOT,
@@ -67,7 +84,7 @@ def _run(job_dir: Path) -> None:
             )
     except subprocess.TimeoutExpired:
         error = f"El proceso superó el límite de {TIMEOUT_SECONDS // 60} minutos."
-    if not any(e["type"] in FINAL_EVENTS for e in read_events(job_dir)):
+    if read_events(job_dir)[-1]["type"] not in FINAL_EVENTS | PAUSE_EVENTS:
         add_event(job_dir, {"type": "error", "message": error})
 
 

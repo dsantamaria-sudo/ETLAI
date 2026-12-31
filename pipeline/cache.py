@@ -1,4 +1,6 @@
 import json
+import shutil
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -54,6 +56,26 @@ def append_failure(
     }
     with (skill_path / "failures.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(record, default=str) + "\n")
+
+
+def save_correction(skill_dir: str, *, state: dict, output: dict, texts: list[str], code: str | None) -> None:
+    """Keep a result the user corrected and accepted as a labelled case, and log it as a failure of solution.py.
+
+    The Excel is copied to <skill>/corrections/ next to its .expected.json, so retrain validates against it.
+    """
+    source = Path(state["excel_path"])
+    folder = Path(skill_dir) / "corrections"
+    folder.mkdir(exist_ok=True)
+    copy = folder / f"{source.stem}-{uuid.uuid4().hex[:8]}.xlsx"
+    shutil.copyfile(source, copy)
+    copy.with_suffix(".expected.json").write_text(json.dumps(output, indent=2, default=str), encoding="utf-8")
+    append_failure(
+        skill_dir,
+        checker_error="The user corrected the result: " + " | ".join(texts),
+        excel_path=str(copy),
+        llm_suggestion=code,
+        state={**state, "excel_path": str(copy)},
+    )
 
 
 def load_meta(skill_dir: str) -> dict:

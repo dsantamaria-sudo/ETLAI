@@ -6,10 +6,12 @@ from langgraph.graph import END, START, StateGraph
 from pipeline.config import MODEL, PROVIDER
 from pipeline.observability import langgraph_callbacks, trace, trace_output
 from pipeline.utils.nodes import (
+    REVIEWABLE_SKILLS,
     build_prompt,
     check,
     execute,
     llm_agent,
+    make_save_corrections,
     make_skill_node,
     persist,
     retry,
@@ -20,6 +22,7 @@ from pipeline.utils.nodes import (
     run_tools,
     try_cache,
 )
+from pipeline.utils.nodes import review as review_node
 from pipeline.utils.state import PipelineState, StepState
 
 DEFAULT_SKILL_PATHS = [
@@ -69,6 +72,8 @@ def invoke_step(
     instructions_override: str | None = None,
     skip_cache: bool = False,
     max_attempts: int = 1,
+    session_code: str | None = None,
+    feedback: list[str] | None = None,
 ) -> StepState:
     """Run one skill through the step graph and return the full final step state."""
     inputs: StepState = {
@@ -78,6 +83,8 @@ def invoke_step(
         "instructions_override": instructions_override,
         "skip_cache": skip_cache,
         "max_attempts": max(1, max_attempts),
+        "session_code": session_code,
+        "feedback": feedback,
     }
     config = {"recursion_limit": STEP_RECURSION_LIMIT, "run_name": f"step:{Path(skill_path).name}"}
 
@@ -94,15 +101,34 @@ def invoke_step(
         return result
 
 
-def build_pipeline_graph(skill_paths: list[str], max_attempts: int = 3, checkpointer=None):
+def build_pipeline_graph(skill_paths: list[str], max_attempts: int = 3, checkpointer=None, review: bool = False):
+    """One node per skill, in order. With review=True the last skill (the export) waits for the user:
+
+        ... ─► extract_clean ─► review (interrupt) ──export──► save_corrections ─► export_clean ─► END
+                                   └──fix──► the skill the user chose, and again from there
+    """
+    names = [Path(p).name for p in skill_paths]
+    nodes = {name: f"{i:02d}_{name}" for i, name in enumerate(names, start=1)}
+
     g = StateGraph(PipelineState)
     previous = START
-    total = len(skill_paths)
     for i, skill_path in enumerate(skill_paths, start=1):
-        node_name = f"{i:02d}_{Path(skill_path).name}"
-        g.add_node(node_name, make_skill_node(skill_path, i, total, max_attempts, invoke_step))
-        g.add_edge(previous, node_name)
-        previous = node_name
+        name = names[i - 1]
+        if review and i == len(skill_paths):
+            g.add_node("review", review_node)
+            g.add_node("save_corrections", make_save_corrections(skill_paths))
+            g.add_edge(previous, "review")
+
+            def route_after_review(ps: PipelineState) -> str:
+                pending = ps.get("pending")
+                return nodes[pending["skill"]] if pending else "save_corrections"
+
+            fixable = [nodes[n] for n in names if n in REVIEWABLE_SKILLS]
+            g.add_conditional_edges("review", route_after_review, [*fixable, "save_corrections"])
+            previous = "save_corrections"
+        g.add_node(nodes[name], make_skill_node(skill_path, i, len(names), max_attempts, invoke_step, names[: i - 1]))
+        g.add_edge(previous, nodes[name])
+        previous = nodes[name]
     g.add_edge(previous, END)
     return g.compile(checkpointer=checkpointer)
 

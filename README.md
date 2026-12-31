@@ -178,6 +178,7 @@ Scores attached to the traces:
 | `checker_passed` | node (`try_cache`, `check`) | The step's checker accepted the output; the comment has the reason when it didn't |
 | `used_llm`, `llm_attempts` | skill | Whether the agent was needed, and how many attempts it took |
 | `pipeline_ok`, `llm_steps` | trace | The run finished, and how many steps needed the LLM |
+| `user_accepted` | trace | Web demo: the user accepted the result, or asked for a correction (in the comment) |
 
 Traces include the content of the spreadsheets, so only enable them for data you can send to your Langfuse instance.
 
@@ -256,16 +257,24 @@ etl-pipeline/
 uv run python -m api        # then open http://127.0.0.1:8000
 ```
 
-A chat page ([Deep Chat](https://deepchat.dev)) on top of a FastAPI service. Attach an `.xlsx`, follow each skill live (learned code, or the agent and why it was needed), and download the clean file, with a link to its Langfuse trace when tracing is on.
+A chat page ([Deep Chat](https://deepchat.dev)) on top of a FastAPI service:
+
+1. Attach an `.xlsx` and follow each skill live: learned code, or the agent and why it was needed.
+2. **The graph stops before exporting** and shows what it found, including the rows it removed.
+3. Accept it, or pick what is wrong and explain it in the chat ("row 5 is a real customer"). The agent redoes that step with your correction, the later steps run again, and it asks once more.
+4. Download the clean file, with a link to its Langfuse trace when tracing is on.
 
 ```
-browser ──upload──► api/server.py ──► queue ──► api/worker.py (one process per Excel) ──► LangGraph pipeline
-   ▲                                                   │
-   └────────── polls events, downloads result ─────────┘ jobs/<id>/events.jsonl
+browser ──upload──► api/server.py ──► queue ──► api/worker.py (one process per run) ──► LangGraph pipeline
+   ▲  │                                              │                                      │ interrupt
+   │  └──reply──► queue ──► new worker process ◄─────┼────── jobs/<id>/graph.sqlite ◄───────┘ (checkpoint)
+   └────────────── polls events ─────────────────────┘ jobs/<id>/events.jsonl
 ```
 
-- Files are processed one at a time, and each run has its own process and a 10-minute limit.
-- `jobs/` keeps the uploads and results for up to 24 hours; older ones are deleted when the server starts.
+- **The pause costs nothing**: the process ends while the graph waits, and the reply starts another one that continues from the checkpoint, even after restarting the server.
+- **Corrections apply only to that file.** Once you accept the result, each one is also stored as a labelled case in `skills/<name>/corrections/` and logged in `failures.jsonl`, so `retrain.py` can learn from it, with your approval.
+- Files are processed one at a time, with a 10-minute limit per run.
+- `jobs/` keeps the uploads and results for up to 24 hours; older ones are deleted when the server starts. Accepted corrections keep a copy of the Excel until you delete it.
 - **It only listens on localhost, and must stay that way for now**: the code written by the model runs without isolation.
 
 ---
@@ -459,6 +468,7 @@ DEFAULT_SKILL_PATHS = [
 |---|---|
 | `openai` | Calls the LLM (OpenAI or MiniMax via OpenAI-compatible API) |
 | `langgraph` | Orchestrates the pipeline and the per-step agent/retry loop |
+| `langgraph-checkpoint-sqlite` | Lets a run in the web demo wait for the user's review |
 | `langfuse` | Optional tracing of graph nodes and LLM calls (tokens, cost, latency) |
 | `fastapi`, `uvicorn`, `python-multipart` | Web demo |
 | `openpyxl` | Reads/writes `.xlsx` files |

@@ -38,3 +38,6 @@ CLAUDE.md
 
 # Files uploaded to the web demo
 /jobs/
+
+# Excel files corrected by users in the demo
+skills/*/corrections/
