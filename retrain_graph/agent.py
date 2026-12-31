@@ -7,7 +7,7 @@
       ▲            │                        └──rejected──► END
       └─fail, iterations left─┘  fail, no iterations left ─► END
 
-Input: {"skill_path": "skills/detect_headers", "max_iterations": 3, "auto_approve": false, "clear_after": false}
+Input: {"skill_path": "skills/detect_headers", "max_iterations": 5, "auto_approve": false, "clear_after": false}
 """
 from langgraph.graph import END, START, StateGraph
 

@@ -21,11 +21,19 @@ def build_failure_block(failures: list[dict]) -> str:
     return "\n\n".join(parts)
 
 
-def build_retrain_prompt(solution: str, failures: list[dict], previous_code: str | None, feedback: str | None) -> str:
+def build_retrain_prompt(
+    instructions: str, solution: str, baseline: str, failures: list[dict], previous_code: str | None, feedback: str | None
+) -> str:
     prompt = (
         "You are fixing a Python script (`solution.py`) used in an ETL pipeline.\n\n"
+        "## What the script must do\n\n"
+        f"{instructions}\n\n"
+        "Row and column indices are 0-based, as in `pd.read_excel(excel_path, header=None)`. "
+        "User comments may mention Excel rows, which start at 1.\n\n"
         "## Current solution.py\n\n"
         f"```python\n{solution}\n```\n\n"
+        "## How it does on the validation files\n\n"
+        f"{baseline}\n\n"
         "## Real-world failures\n\n"
         "This script produced the following errors during actual pipeline runs:\n\n"
         f"{build_failure_block(failures)}\n\n"
@@ -41,8 +49,9 @@ def build_retrain_prompt(solution: str, failures: list[dict], previous_code: str
         "Rewrite `solution.py` to fix these failures. Rules:\n"
         "- Output ONLY the raw Python code, no markdown fences, no explanation.\n"
         "- Keep the same general logic; only change what is needed to fix the failures.\n"
+        "- Fix the cause with a rule that follows from the instructions, not a special case for one file.\n"
         "- The script must use `excel_path` (already defined) and the `state` dict, and print a JSON result to stdout.\n"
-        "- It must keep working on the skill's test files, not only on the failing ones.\n"
+        "- Every validation file must pass, including the ones that pass today: check your change against them.\n"
     )
     return prompt
 

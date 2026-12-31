@@ -12,6 +12,7 @@ from pipeline.cache import load_failures, load_solution
 from pipeline.config import LLM_OPTIONS, MODEL, client
 from pipeline.execution import _load_checker, strip_code_fences, validate_code
 from pipeline.observability import llm_call_kwargs
+from pipeline.skill import extract_section, load_skill
 from retrain_graph.utils.state import RetrainState
 from retrain_graph.utils.tools import (
     build_retrain_prompt,
@@ -38,7 +39,14 @@ def load(s: RetrainState) -> dict:
         f"[bold]Retraining[/bold] {Path(skill_dir).name} — {len(failure_records)} failure(s), "
         f"{len(cases)} validation case(s)"
     )
-    return {"solution": solution, "failure_records": failure_records, "cases": cases, "iteration": 0}
+    passed, total, failures = validate_code(solution, cases, _load_checker(skill_dir))
+    console.print(f"Current solution.py: {passed}/{total} passed")
+    baseline = f"It passes {passed} of {total}."
+    if failures:
+        baseline += f" It fails:\n{format_validation_failures(failures)}"
+    return {
+        "solution": solution, "failure_records": failure_records, "cases": cases, "baseline": baseline, "iteration": 0
+    }
 
 
 def route_after_load(s: RetrainState) -> str:
@@ -47,8 +55,11 @@ def route_after_load(s: RetrainState) -> str:
 
 def propose(s: RetrainState) -> dict:
     iteration = s.get("iteration", 0) + 1
-    console.rule(f"[bold cyan]Retrain {iteration}/{s.get('max_iterations', 3)}[/bold cyan]")
-    prompt = build_retrain_prompt(s["solution"], s["failure_records"], s.get("code"), s.get("validation_feedback"))
+    console.rule(f"[bold cyan]Retrain {iteration}/{s.get('max_iterations', 5)}[/bold cyan]")
+    instructions = extract_section(load_skill(s["skill_path"]), "Instructions")
+    prompt = build_retrain_prompt(
+        instructions, s["solution"], s["baseline"], s["failure_records"], s.get("code"), s.get("validation_feedback")
+    )
     response = client.chat.completions.create(
         model=MODEL, messages=[{"role": "user", "content": prompt}], **LLM_OPTIONS, **llm_call_kwargs("retrain")
     )
@@ -71,7 +82,7 @@ def validate(s: RetrainState) -> dict:
     update = {"passed": passed, "total": total, "failures": failures}
     if passed < total:
         update["validation_feedback"] = format_validation_failures(failures)
-        if s["iteration"] >= s.get("max_iterations", 3):
+        if s["iteration"] >= s.get("max_iterations", 5):
             console.print("[bold red]Validation still failing after the last iteration. solution.py unchanged.[/bold red]")
             update["status"] = "validation_failed"
     return update

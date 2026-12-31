@@ -307,11 +307,11 @@ uv run python retrain.py skills/detect_headers
 # Retrain and clear failures.jsonl afterwards
 uv run python retrain.py skills/detect_headers --clear
 
-# Save without asking when validation passes; allow up to 5 rewrite cycles
-uv run python retrain.py skills/detect_headers --yes --max-iterations 5
+# Save without asking when validation passes; allow up to 8 rewrite cycles (default: 5)
+uv run python retrain.py skills/detect_headers --yes --max-iterations 8
 ```
 
-**What it does** (graph in `retrain_graph/`): reads `solution.py` and `failures.jsonl`, asks the LLM for a fixed version, and **validates it** before touching anything: it runs the new code on the skill's `optimization/test_files` plus every failing file still on disk (with the state recorded at failure time). If validation fails, the reasons go back to the LLM for another attempt (`--max-iterations`). When it passes, it shows the diff and asks for approval (`interrupt`); only then is `solution.py` overwritten.
+**What it does** (graph in `retrain_graph/`): measures the current `solution.py`, then asks the LLM for a fixed version, giving it the skill's instructions, the recorded failures and the content of the rows it gets wrong, and **validates it** before touching anything: it runs the new code on the skill's `optimization/test_files` plus every failing file still on disk (with the state recorded at failure time). If validation fails, the reasons go back to the LLM for another attempt (`--max-iterations`). When it passes, it shows the diff and asks for approval (`interrupt`); only then is `solution.py` overwritten.
 
 ```
 load ─► propose ─► validate ──all pass──► review (approve?) ──yes──► save

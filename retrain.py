@@ -25,7 +25,7 @@ def ask_approval(payload: dict) -> bool:
     return Confirm.ask(payload.get("question", "Apply this solution.py?"))
 
 
-def retrain(skill_path: str, clear_after: bool = False, auto_approve: bool = False, max_iterations: int = 3) -> dict:
+def retrain(skill_path: str, clear_after: bool = False, auto_approve: bool = False, max_iterations: int = 5) -> dict:
     graph = build_graph().compile(checkpointer=InMemorySaver())
     return run_graph_interactive(
         graph,
@@ -46,8 +46,8 @@ def main():
     parser.add_argument("skill_path", help="Path to the skill directory, e.g. skills/detect_headers")
     parser.add_argument("--clear", action="store_true", help="Delete failures.jsonl after saving")
     parser.add_argument("--yes", action="store_true", help="Save without asking when validation passes")
-    parser.add_argument("--max-iterations", type=int, default=3, metavar="N",
-                        help="Max rewrite + validation cycles (default: 3)")
+    parser.add_argument("--max-iterations", type=int, default=5, metavar="N",
+                        help="Max rewrite + validation cycles (default: 5)")
     args = parser.parse_args()
 
     try:
