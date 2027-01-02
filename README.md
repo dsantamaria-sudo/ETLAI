@@ -12,11 +12,9 @@ The same skill, on the same file: **12.3 s and $0.013 with the agent, 0.06 s and
 
 | [1. Agent](#1-agent) | [2. Tracing and evaluation](#2-tracing-and-evaluation) | [3. Deployment](#3-deployment) |
 |---|---|---|
-| Flow, learning | Traces, scores, evaluation | Web demo, Azure, limits and privacy |
+| A chain of skills, and your review | Traces, scores, evaluation | Web demo, Azure, limits and privacy |
 
 ## 1. Agent
-
-### 1.1 Flow
 
 Take the *Marketing budget* file of the demo. Anyone can read it, but a program can't use it: there is a title on top, the header is in row 3, and two quarterly summaries sit among the months. Cleaning it is not one problem, it is several small ones. So that is how the work is organized: each small problem is a **skill**, and the skills form a chain. **A chain as long as you need.** The first skill looks for the header and finds it in row 3. It passes that on to the second, which now knows where the data starts and looks for where it ends: row 23. The third one searches between those two rows for totals and notes, and so on. Each skill receives what the others found, adds its own piece and hands it over, until the last one writes the clean file.
 
@@ -39,7 +37,7 @@ flowchart TB
 
 [Six skills](#appendix-a-included-skills) come included, but nothing in the design depends on that number. A **LangGraph** graph is built from a list, and **you can chain as many as you want**.
 
-**Inside each skill, the cheap way goes first.** All of them, ours or yours, work the same way. If the skill already knows how to do its job, it has a script for it, its learned code. That script runs in milliseconds and costs nothing. Then a checker, which is also plain code, decides if the result makes sense. For example, the one of `extract_clean` counts that no row is missing. If it does, the next skill starts, and the model has not been called at all. Most of the time, the story ends here.
+**Inside each skill, the cheap way goes first.** All of them, ours or yours, work the same way. If the skill already knows how to do its job, it has a script for it, its learned code. The agent wrote that script the first time, and it improves with the corrections you approve. It runs in milliseconds and costs nothing. Then a checker, which is also plain code, decides if the result makes sense. For example, the one of `extract_clean` counts that no row is missing. If it does, the next skill starts, and the model has not been called at all. Most of the time, the story ends here.
 
 ```mermaid
 flowchart LR
@@ -69,11 +67,7 @@ So, before writing the clean file, the chain stops and shows you what it found, 
 
 There is no hurry to answer. The chain saves its state and can wait for hours.
 
-### 1.2 Learning
-
-Every skill gets better with use, but **you decide when it learns**. A new skill knows nothing: on its first file the agent does the work, and the script that passes the checker is saved as its learned code. From then on, that script goes first. Sooner or later it meets a file it can't handle. If the checker notices, the failure is saved; if you notice, your correction is saved too, as a **labelled case**: the file together with its right answer. Correcting a file fixes it at once, but it doesn't change the learned code, because one sentence about one file shouldn't affect all the others. That happens later, when you run `retrain.py`: the model rewrites the script, and the new version has to get every case right, old and new, before you are asked to approve it. If it doesn't, nothing is saved. Each case stays as an exam for all future versions, so fixing today's problem can't bring back yesterday's, and each skill learns on its own, without touching the rest of the chain.
-
-[More about the agent](docs/agent.md), including how the code it writes is kept isolated.
+More about the agent, including [how it learns](docs/agent.md#learning) from your corrections and [how its code is kept isolated](docs/agent.md#running-model-written-code): [docs/agent.md](docs/agent.md)
 
 ## 2. Tracing and evaluation
 
