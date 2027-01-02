@@ -3,7 +3,7 @@
 How a file is cleaned, and how the learned code improves. [Back to the README](../README.md)
 
 - [Skills](#skills)
-- [What happens in each step](#what-happens-in-each-step)
+- [What happens in each skill](#what-happens-in-each-skill)
 - [Running model-written code](#running-model-written-code)
 - [Learning](#learning): [retrain](#retrain), [optimize](#optimize), [generalize](#generalize)
 - [Adding a skill](#adding-a-skill)
@@ -11,7 +11,7 @@ How a file is cleaned, and how the learned code improves. [Back to the README](.
 
 ## Skills
 
-Each step is a skill, a folder in `skills/`:
+The pipeline is a chain of skills, as many as you want. Each one is a folder in `skills/`:
 
 | File | What it is |
 |---|---|
@@ -19,7 +19,7 @@ Each step is a skill, a folder in `skills/`:
 | `checker.py` | Decides whether an answer is acceptable, and says why not |
 | `solution.py` | The learned code: a plain script, written by the model |
 
-They run in order and share a state. Each one adds its result, and every script gets it as the variable `state`:
+They run in the order of `DEFAULT_SKILL_PATHS` (`pipeline/agent.py`) and share a state. Each one adds its result, or replaces an earlier one, and every script gets it as the variable `state`. These are the six included:
 
 | Skill | Adds |
 |---|---|
@@ -32,7 +32,7 @@ They run in order and share a state. Each one adds its result, and every script 
 
 Row and column numbers start at 0, as in `pd.read_excel(path, header=None)`.
 
-## What happens in each step
+## What happens in each skill
 
 The outer graph (`pipeline/agent.py`) has one node per skill. Each node runs this one:
 
@@ -53,7 +53,7 @@ build_prompt ─► llm_agent ◄─► tools (run_python: explore the file)
 - The model sees long values abbreviated. What its script prints goes straight to the state.
 - `persist` saves the script as `solution.py` only if the skill had none. Otherwise it logs the case in `failures.jsonl`: **an existing `solution.py` is never overwritten during a run**.
 
-In the web demo, the graph also stops before `export_clean` with a LangGraph `interrupt`. The user accepts the result, or picks the wrong step and explains the problem. The agent redoes that step, the later ones run again, and the graph asks once more.
+In the web demo, the graph also stops before `export_clean` with a LangGraph `interrupt`. The user accepts the result, or picks the wrong skill and explains the problem. The agent redoes that skill, the later ones run again, and the graph asks once more.
 
 ## Running model-written code
 
@@ -140,9 +140,11 @@ uv run python generalize.py skills/detect_headers
        return True, ""
    ```
 
-3. Add the folder to `DEFAULT_SKILL_PATHS` in `pipeline/agent.py`, before `export_clean`. The order matters, and the demo's review comes right before the last one.
+3. Add the folder to `DEFAULT_SKILL_PATHS` in `pipeline/agent.py`. There is no limit, and the graph is built from that list. The order matters: put it after the skills whose results it needs.
 
 The first successful run writes its `solution.py`.
+
+`main.py` runs any chain. The demo also runs the skills you add, but its review stops before the last one and needs the results of the first five included, so keep those.
 
 ## Settings
 
