@@ -117,33 +117,53 @@ The files of the exam are also the ones the learned code was tested on while lea
 
 ## 3. Deployment
 
-### 3.1 Web demo
+On your own computer everything is easy. Opening the project to anyone raises three questions: how do people use it, what happens if it stops halfway, and what can a stranger cost or see?
 
-A chat page, made with **FastAPI** and Deep Chat: attach a file, follow each skill live, review the result and download the clean Excel. Three sample files let you try it in one click.
+### 3.1 Web demo: how people use it
 
-### 3.2 Azure
+It is a chat page, made with **FastAPI** and Deep Chat. You attach a spreadsheet and follow the chain live, skill by skill. Before writing the file, it shows you what it found, and you answer in the same chat: accept it, or explain what is wrong. Then you download the clean Excel. If you don't have a messy file at hand, three samples let you try it in one click.
+
+### 3.2 Azure: what keeps it running
 
 ```mermaid
-flowchart LR
-    U[Browser] --> W[Container App<br/>web + agent]
-    W <--> Q[(Queue)]
-    W <--> B[(Blob: files and<br/>paused runs)]
-    W --> T[(Table: usage)]
-    W --> O[OpenAI]
-    W --> L[Langfuse]
+flowchart TB
+    V([Visitor]) --> app
+    subgraph app ["Container App: sleeps when nobody uses it"]
+        direction LR
+        P[Web page] --> A[Chain of skills]
+    end
+    app <--> store
+    app --> out
+    subgraph store ["Azure Storage: what must not be lost"]
+        direction LR
+        Q[(Jobs<br/>waiting)] ~~~ B[(Files and<br/>paused runs)] ~~~ T[(Usage<br/>counts)]
+    end
+    subgraph out ["External services"]
+        direction LR
+        O[OpenAI<br/>the model] ~~~ L[Langfuse<br/>the traces]
+    end
     classDef data fill:#eef1ed,stroke:#56625b,color:#1d2621
     classDef code fill:#d3e8dc,stroke:#1f6f50,color:#14523a
     classDef llm fill:#fde7c4,stroke:#b26a00,color:#7a4600
-    class U,L data
-    class W,Q,B,T code
+    class V,L data
+    class P,A,Q,B,T code
     class O llm
+    style app fill:none,stroke:#1f6f50,stroke-dasharray:5 4
+    style store fill:none,stroke:#1f6f50,stroke-dasharray:5 4
+    style out fill:none,stroke:#56625b,stroke-dasharray:5 4
 ```
 
-The container sleeps when nobody uses it. Nothing lives on its disk, so a review survives restarts and new versions. It reaches the storage with a managed identity, without keys.
+Everything runs in one container, which starts when a visitor arrives and sleeps when they leave, so an idle demo costs almost nothing. The catch is that a container forgets everything when it stops. That is why it keeps nothing important inside: the files, the jobs waiting and the state of each paused run live in Azure Storage. You can leave a review open, let the app go to sleep, or even get a new version in between, and your answer continues from the same point.
 
-### 3.3 Limits and privacy
+The app enters that storage with its own Azure identity, so there are no storage keys to keep or to leak.
 
-Uploading a file asks for an email, and there are limits per email, per file and per day, which bound the cost. Files are deleted within two days, traces carry none of their content, and nothing a visitor does is learned.
+### 3.3 Limits and privacy: opening it to strangers
+
+**Cost.** Learned code is free, but each correction calls the model. So there are limits per visitor, per file and per day, and the daily one is what really protects the bill. Uploading your own file asks for an email. Trying the samples doesn't.
+
+**Privacy.** Files are deleted within two days. The traces of the public demo show steps, times and costs, but nothing from inside the files. When the agent has to step in, it does send parts of the file to OpenAI, and the page says so before you start.
+
+**Learning.** In the public demo it is switched off. A correction fixes your file and nothing else, so a stranger can't teach the project something wrong.
 
 [More about the deployment](docs/deployment.md)
 
