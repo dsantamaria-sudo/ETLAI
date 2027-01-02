@@ -2,8 +2,6 @@
 
 ETLAI cleans messy Excel files with a **chain of skills, as many as you want**: find the header, remove the totals, drop the empty columns, and whatever you add next. Each skill runs **code it has already learned**, and when that code fails, an **agent** writes a new script. You can correct it in plain language, and approved corrections end up in the learned code.
 
-The same skill, on the same file: **12.3 s and $0.013 with the agent, 0.06 s and $0 once learned.**
-
 **[Try the live demo](https://etlai.agreeablewave-101c7e11.francecentral.azurecontainerapps.io)**: pick the *Marketing budget* sample, no email needed. The first visit is slower, because the app sleeps when nobody uses it.
 
 ![A person writes that the Q1 and Q2 rows are summaries. The agent redoes that skill and removes them, and the other skills run on learned code](docs/corrected.png)
