@@ -107,17 +107,11 @@ Traces and scores look at real runs, one by one. To know if a change helps, `eva
 
 ![Evaluation table: the learned code gets 12 of 12 right, the agent 10 of 12](docs/evaluation.png)
 
-In this run, with three files per skill, the learned code got 12 of 12 and the agent 10 of 12. The two misses were not really the agent's fault. Its instructions said to stop before a final total, while the next skill expects to receive it and remove it. The agent did as it was told, and the exam showed that we had told it the wrong thing. One clearer sentence was enough to get both files right.
+The comparison shows what learning is worth: the learned code answers in a fraction of a second and for free, and the agent needs several seconds and a few thousand tokens for the same file.
 
-The most useful lesson came from an evaluation that looked perfect. Running the agent on a 1,500-row file, every check passed and the final Excel was correct. But one skill had passed on 3 rows out of 1,500. The agent had to copy the data by hand, gave up, and its checker only looked at the format. The last skill hid the problem by reading the original file again. Two things changed that day: the agent delivers scripts instead of data, and checkers count what they receive.
+It also shows where to look next. Each miss comes with the expected answer and the one it got, so you can tell what has to improve: the learned code, the instructions of the skill, or the agent itself. After the change, the same exam says if it really helped, and if something that used to work has stopped working.
 
-| | Before | After |
-|---|---|---|
-| Rows passed on, out of 1,500 | 3 | **1,500** |
-| Input tokens for that file, agent in all six skills | 1,594,975 | **15,257** |
-| Labelled files right when removing totals, before and after learning | 19 of 20 | **21 of 21** |
-
-A word of caution about the numbers. The learned code is right on all 81 labelled cases, but it was validated on them, so expect less on layouts it has never seen. That is what the agent and your review are for. Times and tokens are single runs with `gpt-6.2-sol`, not averages.
+The files of the exam are also the ones the learned code was tested on while learning, so a perfect score is not a promise for every spreadsheet. For the ones it has never seen, there is the agent, and there is your review.
 
 [More about tracing and evaluation](docs/tracing.md)
 
