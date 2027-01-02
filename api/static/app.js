@@ -107,6 +107,10 @@ function renderReview(review, job) {
   const chips = Object.entries(FIXABLE)
     .map(([skill, label]) => `<button type="button" class="chip" data-skill="${skill}" aria-pressed="${skill === job.skill}">${label}</button>`)
     .join("");
+  if (job.sample?.hint && !used) {
+    html += `<div class="hint"><p><b>Look closely:</b> ${escapeHtml(job.sample.hint)} Ask the agent to fix it:</p>
+      <button type="button" class="suggested">“${escapeHtml(job.sample.fix.text)}”</button></div>`;
+  }
   html += `<p class="actions"><button type="button" class="export">Looks good, export</button>${traceLink(review.trace_url)}</p>`;
   if (left <= 0) return `${html}<p>You have used all the corrections for this file.</p>`;
   const limit = left === Infinity ? "" : ` (${left === 1 ? "1 correction left" : `${left} corrections left`})`;
@@ -123,7 +127,7 @@ function renderResult(done, id) {
 
 function render(job) {
   const view = fold(job.events);
-  let html = `<p><b>${escapeHtml(job.name)}</b>${view.started || view.error ? "" : ": queued…"}</p>`;
+  let html = `<p><b>${escapeHtml(job.name)}</b>${view.started || view.error ? "" : config.public ? ": starting… the first file of the day can take up to a minute" : ": queued…"}</p>`;
   if (view.started) {
     const next = view.skills.find((s) => !view.steps[s]?.step);
     const busy = !view.review && !view.error;
@@ -142,15 +146,15 @@ async function request(url, options = {}) {
   return data;
 }
 
-let config = { public: false, fixes_per_file: null };
+let config = { public: false, fixes_per_file: null, samples: [] };
 let email = "";
 const welcome = document.getElementById("welcome");
 
-const jobs = new Map(); // id -> { id, name, index, events, skill, closed }
+const jobs = new Map(); // id -> { id, name, sample, index, events, skill, closed }
 let waiting = null; // the job whose review is open; what the user types goes to it
 
 const redraw = (job) => chat.updateMessage({ html: render(job) }, job.index);
-const newJob = (id, name, events = []) => ({ id, name, events, index: -1, skill: "strip_totals", closed: false });
+const newJob = (id, name, sample, events = []) => ({ id, name, sample, events, index: -1, skill: "strip_totals", closed: false });
 
 // Show the job in a new chat message and keep it updated until it finishes or needs the user.
 async function show(job, signals) {
@@ -191,10 +195,34 @@ async function correct(job, text, signals) {
   waiting = null;
   job.closed = true;
   redraw(job);
-  await show(newJob(job.id, job.name, [...job.events]), signals);
+  await show(newJob(job.id, job.name, job.sample, [...job.events]), signals);
+}
+
+// Samples and suggested corrections look like messages written by the user, and answer() replies to them.
+let clicked = null;
+function say(text, action) {
+  clicked = action;
+  chat.submitUserMessage({ text });
 }
 
 async function onClick(event) {
+  const sampleButton = event.target.closest?.("button.sample");
+  if (sampleButton) {
+    const sample = config.samples.find((s) => s.file === sampleButton.dataset.file);
+    say(`Try the sample: ${sample.label}`, async (signals) => {
+      const { id } = await request(`/api/samples/${sample.file}`, { method: "POST" });
+      await show(newJob(id, sample.file, sample), signals);
+    });
+    return;
+  }
+  const suggested = event.target.closest?.("button.suggested");
+  if (suggested) {
+    const job = jobs.get(suggested.closest(".job").dataset.job);
+    if (job.closed) return;
+    job.skill = job.sample.fix.skill;
+    say(job.sample.fix.text, (signals) => correct(job, job.sample.fix.text, signals));
+    return;
+  }
   const button = event.target.closest?.("button.chip, button.export");
   const job = button && jobs.get(button.closest(".job").dataset.job);
   if (!job || job.closed) return;
@@ -219,9 +247,15 @@ async function onClick(event) {
 async function handler(body, signals) {
   const upload = body instanceof FormData;
   const file = upload ? body.getAll("files")[0] : null;
+  const action = clicked;
+  clicked = null;
   try {
+    if (action) {
+      await action(signals);
+      return;
+    }
     const text = (upload ? "" : body.messages?.at(-1)?.text ?? "").trim();
-    if (config.public && !email) {
+    if (file && config.public && !email) {
       await signals.onResponse({ text: "I need your email first. Then attach the Excel file again." });
       welcome.showModal();
       return;
@@ -241,7 +275,7 @@ async function handler(body, signals) {
   }
 }
 
-chat.introMessage = { text: "Hi! Attach an Excel file (.xlsx) and I'll give you back the clean data: no titles, totals, notes or empty columns." };
+const HELLO = "Hi! Attach an Excel file (.xlsx) and I'll give you back the clean data: no titles, totals, notes or empty columns.";
 chat.mixedFiles = { files: { acceptedFormats: ".xlsx", maxNumberOfFiles: 1 } };
 chat.textInput = { characterLimit: 500, placeholder: { text: "Attach an Excel file or type a correction…" } };
 chat.errorMessages = { displayServiceErrorMessages: true };
@@ -275,6 +309,11 @@ chat.auxiliaryStyle = `
   .job button.chip[aria-pressed="true"] { background: #1d2621; color: #fff; border-color: #1d2621; }
   .job ul.removed { margin: 4px 0; padding-left: 20px; font-size: 13px; } .job ul.removed li { padding: 1px 0; border: 0; overflow-wrap: anywhere; }
   .job ul.removed li::before { content: none; }
+  .job ul.samples { margin: 8px 0 2px; padding: 0; } .job ul.samples li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 5px 0; border: 0; }
+  .job ul.samples li::before { content: none; } .job ul.samples span { font-size: 13px; color: #4c5851; }
+  .job button.sample { min-width: 150px; background: #fff; color: #14523a; border: 1px solid #1f6f50; text-align: left; }
+  .job .hint { margin: 10px 0; padding: 4px 12px 12px; border: 1px solid #e3b35c; border-radius: 6px; background: #fff8ea; }
+  .job button.suggested { background: #7a4600; color: #fff; border: 1px solid #7a4600; text-align: left; }
   .job .error { color: #a3261b; overflow-wrap: anywhere; }
 `;
 // Ask for the email in a dialog. It can be closed to look around, and opens again when they try to upload.
@@ -286,13 +325,23 @@ function askEmail() {
     email = document.getElementById("email").value.trim();
     setTimeout(() => chat.focusInput?.());
   });
+  document.getElementById("skip-email").addEventListener("click", () => welcome.close());
   welcome.showModal();
+}
+
+function intro() {
+  const items = config.samples
+    .map((s) => `<li><button type="button" class="sample" data-file="${s.file}">${escapeHtml(s.label)}</button>
+      <span>${escapeHtml(s.about)} · <a href="samples/${s.file}" download>see the original</a></span></li>`)
+    .join("");
+  return `<div class="job"><p>${escapeHtml(HELLO)}</p><p>No messy file at hand? Try a sample:</p><ul class="samples">${items}</ul></div>`;
 }
 
 // The chat starts once the page knows whether it is the public demo.
 request("/api/config")
   .then((loaded) => {
     config = loaded;
+    chat.introMessage = { html: intro() };
     chat.connect = { handler };
     if (config.public) askEmail();
   })

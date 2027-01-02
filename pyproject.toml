@@ -17,4 +17,5 @@ dependencies = [
     "azure-data-tables>=12.5",
     "azure-identity>=1.17",
     "azure-storage-blob>=12.20",
+    "azure-storage-queue>=12.10",
 ]

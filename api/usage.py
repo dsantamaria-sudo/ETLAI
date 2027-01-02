@@ -1,4 +1,4 @@
-"""Who uploaded what and when, to apply the limits of the public demo.
+"""Who used the demo and when, to apply the limits of the public mode. Kinds of use: file, sample and fix (a correction).
 
 The email isn't verified, so the limit per email is only a courtesy; the daily limit is what bounds the cost.
 Records are deleted after KEEP_DAYS. Assumes a single API process (one replica).
@@ -6,6 +6,8 @@ Records are deleted after KEEP_DAYS. Assumes a single API process (one replica).
 import json
 import re
 import threading
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -66,12 +68,11 @@ class TableStore:
 
     def all(self) -> list[dict]:
         rows = self.table.query_entities("PartitionKey eq @p", parameters={"p": self.PARTITION})
-        return [{"id": r["RowKey"], "email": r["email"], "time": r["time"]} for r in rows]
+        return [{"id": r["RowKey"], "kind": r.get("kind", "file"), "email": r["email"], "time": r["time"]} for r in rows]
 
     def add(self, record: dict) -> None:
-        self.table.create_entity(
-            {"PartitionKey": self.PARTITION, "RowKey": record["id"], "email": record["email"], "time": record["time"]}
-        )
+        fields = {k: record[k] for k in ("kind", "email", "time")}
+        self.table.create_entity({"PartitionKey": self.PARTITION, "RowKey": record["id"], **fields})
 
     def delete(self, records: list[dict]) -> None:
         for r in records:
@@ -82,20 +83,34 @@ class Usage:
     def __init__(self, store) -> None:
         self.store = store
 
-    def register(self, email: str, job_id: str) -> None:
-        """Count one upload, or raise LimitReached. Also deletes the expired records."""
+    @contextmanager
+    def count(self, kind: str, email: str = ""):
+        """Do something that counts as one use, or raise LimitReached. It only counts if the block succeeds."""
         now = datetime.now(timezone.utc)
         with _lock:
-            records = self.store.all()
-            expired = [r for r in records if datetime.fromisoformat(r["time"]) < now - timedelta(days=KEEP_DAYS)]
-            if expired:
-                self.store.delete(expired)
-                records = [r for r in records if r not in expired]
-            if sum(r["email"] == email for r in records) >= settings.FILES_PER_EMAIL:
-                raise LimitReached(f"You have used your {settings.FILES_PER_EMAIL} trial files. Thanks for trying the demo!")
-            if sum(datetime.fromisoformat(r["time"]).date() == now.date() for r in records) >= settings.FILES_PER_DAY:
-                raise LimitReached("The demo has reached its file limit for today. Please try again tomorrow.")
-            self.store.add({"id": job_id, "email": email, "time": now.isoformat()})
+            records = self._current(now)
+            today = sum(r.get("kind", "file") == kind and _day(r) == now.date() for r in records)
+            if kind == "file" and sum(r["email"] == email for r in records) >= settings.FILES_PER_EMAIL:
+                raise LimitReached(
+                    f"You have used your {settings.FILES_PER_EMAIL} files. Thanks for trying the demo! The samples still work."
+                )
+            if today >= {"file": settings.FILES_PER_DAY, "sample": settings.SAMPLES_PER_DAY, "fix": settings.FIXES_PER_DAY}[kind]:
+                what = {"file": "file", "sample": "sample", "fix": "correction"}[kind]
+                raise LimitReached(f"The demo has reached its {what} limit for today. Please try again tomorrow.")
+            yield
+            self.store.add({"id": uuid.uuid4().hex, "kind": kind, "email": email, "time": now.isoformat()})
+
+    def _current(self, now: datetime) -> list[dict]:
+        """The records still valid. Deletes the expired ones."""
+        records = self.store.all()
+        expired = [r for r in records if datetime.fromisoformat(r["time"]) < now - timedelta(days=KEEP_DAYS)]
+        if expired:
+            self.store.delete(expired)
+        return [r for r in records if r not in expired]
+
+
+def _day(record: dict):
+    return datetime.fromisoformat(record["time"]).date()
 
 
 def connect(local_path: Path) -> Usage:

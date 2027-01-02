@@ -1,18 +1,18 @@
 """Web API for the demo: upload an Excel, follow its progress, review the result, download the clean file."""
-import re
 import uuid
 import zipfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from api import jobs, settings, usage
+from api import backend, jobs, samples, settings, usage
 
 STATIC = Path(__file__).parent / "static"
 MAX_BYTES = 10 * 1024 * 1024
@@ -20,7 +20,8 @@ MAX_BYTES = 10 * 1024 * 1024
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    jobs.start()
+    app.state.backend = backend.connect()
+    app.state.backend.start()
     app.state.usage = usage.connect(jobs.JOBS_DIR / "usage.jsonl") if settings.PUBLIC else None
     yield
 
@@ -35,11 +36,21 @@ def from_our_page(x_etlai: str | None = Header(default=None)) -> None:
         raise HTTPException(403, "Missing X-ETLAI header.")
 
 
-def job_folder(job_id: uuid.UUID) -> Path:
-    folder = jobs.find(job_id.hex)
-    if folder is None:
+def job_events(job_id: uuid.UUID) -> list[dict]:
+    events = app.state.backend.events(job_id.hex)
+    if events is None:
         raise HTTPException(404, "This job doesn't exist or has been deleted.")
-    return folder
+    return events
+
+
+def counted(kind: str, email: str = ""):
+    """Limits only exist in public mode."""
+    return app.state.usage.count(kind, email) if settings.PUBLIC else nullcontext()
+
+
+@app.exception_handler(usage.LimitReached)
+def limit_reached(_, exc: usage.LimitReached) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=429)
 
 
 class Reply(BaseModel):
@@ -54,13 +65,14 @@ class Reply(BaseModel):
 def config() -> dict:
     """What the page needs to know. `fixes_per_file` is null when there is no limit."""
     if not settings.PUBLIC:
-        return {"public": False, "fixes_per_file": None}
+        return {"public": False, "fixes_per_file": None, "samples": samples.SAMPLES}
     return {
         "public": True,
         "files_per_email": settings.FILES_PER_EMAIL,
         "fixes_per_file": settings.FIXES_PER_FILE,
         "email_days": usage.KEEP_DAYS,
         "contact": settings.CONTACT,
+        "samples": samples.SAMPLES,
     }
 
 
@@ -76,54 +88,60 @@ def create_job(file: UploadFile, email: str = Form(default="", max_length=200)) 
     if not zipfile.is_zipfile(file.file):
         raise HTTPException(415, "The file is not a valid Excel file.")
 
-    job_id = uuid.uuid4()
-    if settings.PUBLIC:
-        address = usage.normalize(email)
-        if address is None:
-            raise HTTPException(422, "A valid email is needed to start.")
-        try:
-            app.state.usage.register(address, job_id.hex)
-        except usage.LimitReached as limit:
-            raise HTTPException(429, str(limit)) from None
+    address = usage.normalize(email)
+    if settings.PUBLIC and address is None:
+        raise HTTPException(422, "A valid email is needed to start.")
+    with counted("file", address or ""):
+        return start_job(name, content)
 
-    folder = jobs.JOBS_DIR / job_id.hex
-    folder.mkdir(parents=True)
-    stem = re.sub(r"[^\w\- ]", "_", Path(name).stem)[:80].strip() or "excel"
-    (folder / f"{stem}.xlsx").write_bytes(content)
-    jobs.submit(folder)
+
+@app.post("/api/samples/{name}", status_code=202, dependencies=[Depends(from_our_page)])
+def try_sample(name: str) -> dict:
+    content = samples.read(name)
+    if content is None:
+        raise HTTPException(404, "There is no such sample.")
+    with counted("sample"):
+        return start_job(name, content)
+
+
+def start_job(name: str, content: bytes) -> dict:
+    job_id = uuid.uuid4()
+    app.state.backend.submit(job_id.hex, name, content)
     return {"id": str(job_id)}
 
 
 @app.get("/api/jobs/{job_id}")
-def job_events(folder: Path = Depends(job_folder), after: int = 0) -> dict:
+def get_events(events: list[dict] = Depends(job_events), after: int = 0) -> dict:
     """Events from position `after` on. The page polls this until the job stops: finished, or waiting for a reply."""
-    events = jobs.read_events(folder)
     # Visitors can't open our Langfuse project, so they don't get the link either.
     hidden = {"output_path", "trace_url"} if settings.PUBLIC else {"output_path"}
     public = [{k: v for k, v in e.items() if k not in hidden} for e in events[max(0, after):]]
-    return {"events": public, "stopped": bool(events) and events[-1]["type"] in jobs.FINAL_EVENTS | jobs.PAUSE_EVENTS}
+    return {"events": public, "stopped": bool(events) and events[-1]["type"] in jobs.STOP_EVENTS}
 
 
-@app.post("/api/jobs/{job_id}/reply", status_code=202, dependencies=[Depends(from_our_page)])
-def reply_to_review(answer: Reply, folder: Path = Depends(job_folder)) -> dict:
+@app.post("/api/jobs/{job_id}/reply", status_code=202, dependencies=[Depends(from_our_page), Depends(job_events)])
+def reply_to_review(job_id: uuid.UUID, answer: Reply) -> dict:
     if answer.action == "fix" and not (answer.skill and answer.text.strip()):
         raise HTTPException(422, "Say which step is wrong and how to fix it.")
     fields = {"action": "export"} if answer.action == "export" else answer.model_dump()
+    max_fixes = settings.FIXES_PER_FILE if settings.PUBLIC else None
     try:
-        accepted = jobs.reply(folder, fields, max_fixes=settings.FIXES_PER_FILE if settings.PUBLIC else None)
+        with counted("fix") if answer.action == "fix" else nullcontext():
+            if not app.state.backend.reply(job_id.hex, fields, max_fixes):
+                raise HTTPException(409, "This job is not waiting for a reply.")
     except jobs.TooManyFixes:
-        raise HTTPException(429, f"You have used the {settings.FIXES_PER_FILE} corrections for this file. You can still export it.") from None
-    if not accepted:
-        raise HTTPException(409, "This job is not waiting for a reply.")
+        raise HTTPException(429, f"You have used the {max_fixes} corrections for this file. You can still export it.") from None
     return {}
 
 
 @app.get("/api/jobs/{job_id}/file")
-def job_file(folder: Path = Depends(job_folder)) -> FileResponse:
-    path = jobs.output_file(folder)
-    if path is None:
+def get_file(job_id: uuid.UUID) -> Response:
+    found = app.state.backend.output(job_id.hex)
+    if found is None:
         raise HTTPException(404, "The clean file is not available.")
-    return FileResponse(path, filename=path.name)
+    name, content = found
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"}
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers=headers)
 
 
 class FreshStaticFiles(StaticFiles):
