@@ -21,13 +21,20 @@ The same skill, on the same file: **12.3 s and $0.013 with the agent, 0.06 s and
 Take the *Marketing budget* file of the demo. Anyone can read it, but a program can't use it: there is a title on top, the header is in row 3, and two quarterly summaries sit among the months. Cleaning it is not one problem, it is several small ones. So that is how the work is organized: each small problem is a **skill**, and the skills form a chain. **A chain as long as you need.** The first skill looks for the header and finds it in row 3. It passes that on to the second, which now knows where the data starts and looks for where it ends: row 23. The third one searches between those two rows for totals and notes, and so on. Each skill receives what the others found, adds its own piece and hands it over, until the last one writes the clean file.
 
 ```mermaid
-flowchart LR
-    X([Messy Excel]) --> S1[Skill 1] --> S2[Skill 2] --> S3[...] --> R{{You review}} -->|looks good| SN[Skill N] --> Y([Clean Excel])
-    R -->|correction| S2
+flowchart TB
+    X([Messy Excel]) --> chain
+    subgraph chain ["The chain: as many skills as you need"]
+        direction LR
+        S1[Skill 1] --> S2[Skill 2] --> S3[Skill 3] --> S4[...] --> SN[Skill N]
+    end
+    chain --> R{{You review the result}}
+    R -->|fix a skill| chain
+    R -->|looks good| Y([Clean Excel])
     classDef data fill:#eef1ed,stroke:#56625b,color:#1d2621
     classDef code fill:#d3e8dc,stroke:#1f6f50,color:#14523a
     class X,Y,R data
-    class S1,S2,S3,SN code
+    class S1,S2,S3,S4,SN code
+    style chain fill:none,stroke:#1f6f50,stroke-dasharray:5 4
 ```
 
 [Six skills](#appendix-a-included-skills) come included, but nothing in the design depends on that number. A **LangGraph** graph is built from a list, and **you can chain as many as you want**.
