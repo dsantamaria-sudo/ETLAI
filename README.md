@@ -48,17 +48,18 @@ The first two rows come from the same bug, found by running the real model end t
 
 ```mermaid
 flowchart LR
-    U[Browser<br/>Deep Chat] -->|upload, reply| W[Web<br/>Container App, FastAPI]
-    W -->|job id| Q[(Storage Queue)]
-    W <-->|files, progress| B[(Blob Storage)]
-    W --> T[(Table Storage<br/>usage limits)]
-    Q -->|starts it from zero| K[Worker<br/>Container App, LangGraph]
-    K <-->|files, checkpoint| B
-    K --> O[OpenAI]
-    K --> L[Langfuse<br/>traces without file content]
+    U[Browser<br/>Deep Chat] -->|upload, reply| W
+    subgraph W[Container App, sleeps when idle]
+        F[FastAPI] --- C[Consumer] --> G[LangGraph<br/>one process per run]
+    end
+    F -->|job id| Q[(Storage Queue)] --> C
+    W <-->|files, progress, checkpoint| B[(Blob Storage)]
+    F --> T[(Table Storage<br/>usage limits)]
+    G --> O[OpenAI]
+    G --> L[Langfuse<br/>traces without file content]
 ```
 
-Both containers sleep when idle and use a managed identity, without storage keys. The web one has no access to the model. See [Deploying to Azure](#deploying-to-azure).
+Nothing lives on the container's disk, so a review survives restarts and new versions. The app reaches storage with a managed identity, without keys. For a handful of files a day one container is enough; the consumer can also run as [a separate app](#deploying-to-azure) that the queue starts from zero, which takes the model's keys out of the public one.
 
 ## The six steps
 
@@ -237,6 +238,8 @@ An audit hook stops mistakes and prompt injection, but it is not a hard security
 
 Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env` to turn it on; without them nothing changes. Each `main.py` run becomes one trace named `etl-pipeline` (tagged with provider and model), with one span per skill and, inside it, the step-graph nodes. Every model call appears as a generation (`llm_agent`) with prompt, response, tokens and cost. `optimize.py`, `generalize.py` and `retrain.py` each produce one trace (`optimize`, `generalize`, `retrain`) with their step-graph runs nested inside.
 
+In the web demo a job has several traces, grouped in one session: `etl-pipeline` until the review, `etl-correction` for each correction and `etl-export` once the user accepts.
+
 Scores attached to the traces:
 
 | Score | Level | Meaning |
@@ -368,17 +371,11 @@ Most of the cost is bounded by the corrections per day, but a file that the lear
 
 ### Deploying to Azure
 
-One image, two Container Apps. Build it with `az acr build --registry <registry> --image etlai:<tag> .`
+Build the image with `az acr build --registry <registry> --image etlai:<tag> .` and create a Container App with external ingress on port 8000 (HTTPS only), 0 to 1 replicas (the limits assume a single one) and these variables: `ETLAI_TABLE_ENDPOINT`, `AZURE_CLIENT_ID`, `ETLAI_CONTACT`, and the model and Langfuse ones, with the keys as secrets.
 
-| | Web | Worker |
-|---|---|---|
-| Command | the one in the image | `.venv/bin/python -m api.consumer` |
-| Ingress | external, port 8000, HTTPS only | none |
-| Replicas | 0 to 1 (the limits assume a single one) | 0 to 1, scaled by the `jobs` queue (length 1) |
-| Variables | `ETLAI_TABLE_ENDPOINT`, `AZURE_CLIENT_ID`, `ETLAI_SEPARATE_WORKER=1`, `ETLAI_CONTACT` | `ETLAI_TABLE_ENDPOINT`, `AZURE_CLIENT_ID`, the model and Langfuse ones |
-| Secrets | none | the OpenAI and Langfuse keys |
+It needs a user-assigned managed identity with the roles *Storage Table*, *Blob* and *Queue Data Contributor* on the storage account (and *AcrPull* on the registry). Add a lifecycle rule that deletes the `jobs` blobs after one day. Emails are deleted after 90 days.
 
-Both use the same user-assigned managed identity, with the roles *Storage Table*, *Blob* and *Queue Data Contributor* on the storage account (and *AcrPull* on the registry). Add a lifecycle rule that deletes the `jobs` blobs after one day. Emails are deleted after 90 days.
+**Optional separate worker.** A second Container App with the same image and identity, no ingress, the command `.venv/bin/python -m api.consumer` and a scale rule on the `jobs` queue (length 1). Give it the model and Langfuse variables, remove them from the web app, and set `ETLAI_SEPARATE_WORKER=1` there.
 
 ---
 

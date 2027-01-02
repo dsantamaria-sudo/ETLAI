@@ -10,6 +10,9 @@ from .agent import build_pipeline_graph
 from .observability import langgraph_callbacks, score, session, trace, trace_output
 
 
+# One trace per run: until the review, then one for each reply.
+TRACE_NAMES = {None: "etl-pipeline", "fix": "etl-correction", "export": "etl-export"}
+
 OnUpdate = Callable[[str | None, str, dict], None]
 
 
@@ -54,7 +57,8 @@ def _stream(
     metadata = {"excel_file": Path(excel_path).name, "skills": ",".join(Path(p).name for p in skill_paths)}
     if reply is not None:
         metadata["reply"] = reply
-    with trace("etl-pipeline", metadata=metadata, tags=[PROVIDER, MODEL]):
+    name = TRACE_NAMES[reply.get("action") if reply else None]
+    with trace(name, metadata=metadata, tags=[PROVIDER, MODEL]):
         if reply is not None:
             score("user_accepted", reply.get("action") == "export", comment=reply.get("text"), whole_trace=True)
         final: dict = {}
@@ -62,7 +66,7 @@ def _stream(
         try:
             for namespace, mode, chunk in graph.stream(
                 inputs,
-                config={**config, "callbacks": langgraph_callbacks(), "run_name": "etl-pipeline"},
+                config={**config, "callbacks": langgraph_callbacks(), "run_name": name},
                 stream_mode=["updates", "values"],
                 subgraphs=True,
             ):
