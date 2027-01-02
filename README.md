@@ -74,20 +74,25 @@ There is no hurry to answer. The chain saves its state and can wait for hours.
 Every skill gets better with use. Not by itself, but with you in control: it collects what went wrong, and you decide when to learn from it.
 
 ```mermaid
-flowchart LR
-    L[Learned code] -->|runs on<br/>a new file| Q{Right?}
-    Q -->|"it fails, or<br/>you correct it"| C[(Saved case)]
-    C --> R[Model rewrites<br/>the code]
-    R --> V{Passes<br/>every case?}
-    V -->|"no, and why"| R
-    V -->|yes| H{{You approve}}
-    H -->|new version| L
+flowchart TB
+    subgraph use ["1. While you use it"]
+        direction LR
+        F([New file]) --> L[Learned code] --> Q{Right?} -->|no| C[(Case saved)]
+    end
+    subgraph learn ["2. When you run retrain.py"]
+        direction LR
+        R[Model rewrites<br/>the code] --> V{Passes every<br/>saved case?} -->|yes| H{{You approve}}
+    end
+    use -->|all the saved cases| learn
+    learn --> N[Better learned code<br/>for the next file]
     classDef data fill:#eef1ed,stroke:#56625b,color:#1d2621
     classDef code fill:#d3e8dc,stroke:#1f6f50,color:#14523a
     classDef llm fill:#fde7c4,stroke:#b26a00,color:#7a4600
-    class H data
-    class L,Q,C,V code
+    class F,H data
+    class L,Q,C,V,N code
     class R llm
+    style use fill:none,stroke:#1f6f50,stroke-dasharray:5 4
+    style learn fill:none,stroke:#1f6f50,stroke-dasharray:5 4
 ```
 
 **Where learned code comes from.** A new skill knows nothing. On its first file the agent does the work, and the script that passes the checker is saved. From then on, that script goes first.
