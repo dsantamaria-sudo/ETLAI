@@ -73,8 +73,6 @@ There is no hurry to answer. The chain saves its state and can wait for hours.
 
 Every skill gets better with use, but **you decide when it learns**. A new skill knows nothing: on its first file the agent does the work, and the script that passes the checker is saved as its learned code. From then on, that script goes first. Sooner or later it meets a file it can't handle. If the checker notices, the failure is saved; if you notice, your correction is saved too, as a **labelled case**: the file together with its right answer. Correcting a file fixes it at once, but it doesn't change the learned code, because one sentence about one file shouldn't affect all the others. That happens later, when you run `retrain.py`: the model rewrites the script, and the new version has to get every case right, old and new, before you are asked to approve it. If it doesn't, nothing is saved. Each case stays as an exam for all future versions, so fixing today's problem can't bring back yesterday's, and each skill learns on its own, without touching the rest of the chain.
 
-It has already worked. One of our test files had a customer with almost no data, and `strip_totals` removed it as if it were a leftover total. One sentence brought it back: "row 5 is a real customer with incomplete data". The first retrained version kept the customer but broke five other files, so it was rejected. A later one got all 21 cases right and was approved. Today that file goes through with learned code alone.
-
 ### 1.3 Safe execution
 
 A spreadsheet can hide text that tries to manipulate the model. So the code it writes runs in a separate process, on a copy of the file, with a time limit and without secrets, network or access to other files.
