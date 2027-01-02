@@ -5,6 +5,51 @@ from pipeline.utils.tools import abbreviate
 
 LANGFUSE_ENABLED = bool(os.environ.get("LANGFUSE_PUBLIC_KEY") and os.environ.get("LANGFUSE_SECRET_KEY"))
 
+# ETLAI_TRACE_CONTENT=0 (public demo): traces keep the steps, times, tokens, cost, scores and row numbers, but nothing
+# that comes from the spreadsheet or from what the visitor wrote.
+TRACE_CONTENT = os.environ.get("ETLAI_TRACE_CONTENT", "1") != "0"
+_NUMBERS = {
+    "header_row", "data_end_row", "excluded_rows", "col_indices", "valid_columns", "row", "row_count", "removed_count",
+    "ok", "cache_hit", "skip_cache", "used_llm", "attempt", "attempts", "max_attempts", "passed", "total",
+}
+_LABELS = {"skill", "skills", "action", "finish_reason", "role", "type", "status"}
+_CONTAINERS = {"data", "state", "output", "outputs", "steps", "pending", "messages", "headers", "rows", "code"}
+
+
+def _without_content(data, **_):
+    """Langfuse mask: replace every value that could hold content by its type and size."""
+    if isinstance(data, dict):
+        kept = {}
+        for key, value in data.items():
+            if str(key).startswith("langgraph_"):  # needed by the graph view
+                kept[key] = value
+            elif key in _NUMBERS and _is_numeric(value) or key in _LABELS and isinstance(value, str) and len(value) <= 120:
+                kept[key] = value
+            elif key in _CONTAINERS or key in _NUMBERS:
+                kept[key] = _without_content(value) if isinstance(value, dict) or key == "steps" else _size(value)
+        return kept
+    if isinstance(data, list) and data and all(isinstance(item, dict) for item in data):
+        return [_without_content(item) for item in data]
+    return _size(data)
+
+
+def _is_numeric(value) -> bool:
+    values = value if isinstance(value, list) else [value]
+    return all(v is None or isinstance(v, (bool, int)) for v in values)
+
+
+def _size(value) -> str | None:
+    if value is None:
+        return None
+    unit = {str: "characters", list: "items", dict: "keys"}.get(type(value))
+    return f"<hidden: {len(value)} {unit}>" if unit else "<hidden>"
+
+
+if LANGFUSE_ENABLED and not TRACE_CONTENT:
+    from langfuse import Langfuse
+
+    Langfuse(mask=_without_content)  # becomes the client that get_client() returns everywhere
+
 
 def openai_client_class():
     if LANGFUSE_ENABLED:
@@ -26,6 +71,7 @@ def _quiet_handler():
     Children of a hidden run are attached to its nearest visible ancestor.
     """
     from langfuse.langchain import CallbackHandler
+    from langgraph.errors import GraphInterrupt
 
     class QuietHandler(CallbackHandler):
         def __init__(self):
@@ -55,6 +101,9 @@ def _quiet_handler():
         def on_chain_error(self, error, *, run_id, parent_run_id=None, **kwargs):
             if run_id in self._hidden:
                 return None
+            if not TRACE_CONTENT:
+                # The message of an error or of an interrupt may quote the spreadsheet.
+                error = GraphInterrupt() if isinstance(error, GraphInterrupt) else RuntimeError(type(error).__name__)
             return super().on_chain_error(error, run_id=run_id, parent_run_id=self._visible(parent_run_id), **kwargs)
 
     return QuietHandler()
@@ -92,6 +141,8 @@ def score(name: str, value: bool | float, *, comment: str | None = None, whole_t
 
     client = get_client()
     send = client.score_current_trace if whole_trace else client.score_current_span
+    if not TRACE_CONTENT:
+        comment = None  # quotes cells or what the user wrote
     data_type = "BOOLEAN" if isinstance(value, bool) else "NUMERIC"
     send(name=name, value=float(value), data_type=data_type, comment=comment[:500] if comment else None)
 
@@ -118,9 +169,18 @@ def trace(trace_name: str, *, metadata: dict | None = None, tags: list[str] | No
     from langfuse import get_client, propagate_attributes
 
     client = get_client()
+    hidden_error = None
     try:
-        with propagate_attributes(trace_name=trace_name, metadata=metadata, tags=tags):
+        # Trace-level metadata isn't masked by the client.
+        with propagate_attributes(trace_name=trace_name, metadata=metadata if TRACE_CONTENT else None, tags=tags):
             with client.start_as_current_observation(name=trace_name, as_type="chain", input=metadata):
-                yield
+                try:
+                    yield
+                except Exception as exc:
+                    if TRACE_CONTENT:
+                        raise
+                    hidden_error = exc  # raised again below, once the span can't record its message
     finally:
         client.flush()
+    if hidden_error is not None:
+        raise hidden_error
