@@ -71,48 +71,34 @@ There is no hurry to answer. The chain saves its state and can wait for hours.
 
 ### 1.2 Learning
 
-Learned code is only as good as the files it has seen. Sooner or later one arrives that it doesn't understand. This is what happened with one of our test files.
-
-**A customer disappears.** Dyna was a customer in a sales list, with a name, a date, a quantity and nothing else. To `strip_totals`, a row that empty looked like something left over, so it removed it together with the real total. The checker had no reason to complain: the answer was well formed. But the review showed the removed rows, and there was Dyna. The correction took one sentence:
-
-> Row 5 is a real customer with incomplete data, don't remove it.
-
-**Now, the file is fixed.** Fifteen seconds later, Dyna was back and the total was still out. The agent didn't just spare row 5. It wrote a rule: an almost empty row is only left out if its content doesn't fit the columns.
+Every skill gets better with use. Not by itself, but with you in control: it collects what went wrong, and you decide when to learn from it.
 
 ```mermaid
 flowchart LR
-    P([Your correction]) --> A[Agent redoes<br/>that skill] --> N[The next skills<br/>run again] --> Q{{You review}} --> Y([This file is right])
-    Q -.->|accepted| C[(New labelled case)]
-    classDef data fill:#eef1ed,stroke:#56625b,color:#1d2621
-    classDef code fill:#d3e8dc,stroke:#1f6f50,color:#14523a
-    classDef llm fill:#fde7c4,stroke:#b26a00,color:#7a4600
-    class P,Q,Y data
-    class N,C code
-    class A llm
-```
-
-The learned code was still the same, and that is on purpose: one sentence about one file shouldn't change what happens to all the others. What stayed was a **labelled case**, the file together with its right answer.
-
-**Later, the lesson becomes permanent.** That is the job of `retrain.py`. It asks the model for a better version of the learned code and tests it on every case seen so far, not only on the new one.
-
-```mermaid
-flowchart LR
-    C[(All the<br/>labelled cases)] --> R[Model rewrites<br/>the learned code] --> V{Passes<br/>them all?}
+    L[Learned code] -->|runs on<br/>a new file| Q{Right?}
+    Q -->|"it fails, or<br/>you correct it"| C[(Saved case)]
+    C --> R[Model rewrites<br/>the code]
+    R --> V{Passes<br/>every case?}
     V -->|"no, and why"| R
-    V -->|yes| H{{You approve}} --> L[New learned code]
+    V -->|yes| H{{You approve}}
+    H -->|new version| L
     classDef data fill:#eef1ed,stroke:#56625b,color:#1d2621
     classDef code fill:#d3e8dc,stroke:#1f6f50,color:#14523a
     classDef llm fill:#fde7c4,stroke:#b26a00,color:#7a4600
     class H data
-    class C,V,L code
+    class L,Q,C,V code
     class R llm
 ```
 
-It is a good thing that it does. The first time, the new code saved Dyna and broke five other files, so it was thrown away and nothing changed. The model was missing context: it knew which rows were wrong, but not what was in them. Once it could see them, it got all 21 cases right, and only then did it ask for approval.
+**Where learned code comes from.** A new skill knows nothing. On its first file the agent does the work, and the script that passes the checker is saved. From then on, that script goes first.
 
-**Next time, nobody notices.** The same file now goes through with learned code alone, without the agent and without a correction. And Dyna stays among the cases that every future version has to pass.
+**What it learns from.** One script can't foresee every spreadsheet. When a checker rejects its result, the failure is saved. When you correct a result and accept the new one, the file is saved too, together with its right answer. We call that a **labelled case**, and it is the most valuable thing the project collects.
 
-Each skill learns this way on its own, so improving one doesn't touch the rest of the chain. It doesn't always take a person, either: when a checker rejects the learned code, that failure is kept for `retrain.py` too. Two more tools work on the same cases: `optimize.py` improves the instructions of a skill, and `generalize.py` builds its code from scratch.
+**How it improves.** A correction fixes your file at once, but it doesn't change the learned code: one sentence about one file shouldn't affect all the others. That happens later, when you run `retrain.py`. The model rewrites the script, and the new version has to get every case right, old and new. If it does, you see the changes and decide. If it doesn't, nothing is saved.
+
+**Why it doesn't forget.** Each labelled case stays as an exam for all future versions, so fixing today's problem can't bring back yesterday's. And each skill learns on its own, without touching the rest of the chain.
+
+It has already worked. One of our test files had a customer with almost no data, and `strip_totals` removed it as if it were a leftover total. One sentence brought it back: "row 5 is a real customer with incomplete data". The first retrained version kept the customer but broke five other files, so it was rejected. A later one got all 21 cases right and was approved. Today that file goes through with learned code alone.
 
 ### 1.3 Safe execution
 
