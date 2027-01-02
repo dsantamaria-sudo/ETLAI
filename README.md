@@ -12,7 +12,7 @@ The same skill, on the same file: **12.3 s and $0.013 with the agent, 0.06 s and
 
 | [1. Agent](#1-agent) | [2. Tracing and evaluation](#2-tracing-and-evaluation) | [3. Deployment](#3-deployment) |
 |---|---|---|
-| Flow, learning, safe execution | Traces, scores, evaluation | Web demo, Azure, limits and privacy |
+| Flow, learning | Traces, scores, evaluation | Web demo, Azure, limits and privacy |
 
 ## 1. Agent
 
@@ -73,30 +73,51 @@ There is no hurry to answer. The chain saves its state and can wait for hours.
 
 Every skill gets better with use, but **you decide when it learns**. A new skill knows nothing: on its first file the agent does the work, and the script that passes the checker is saved as its learned code. From then on, that script goes first. Sooner or later it meets a file it can't handle. If the checker notices, the failure is saved; if you notice, your correction is saved too, as a **labelled case**: the file together with its right answer. Correcting a file fixes it at once, but it doesn't change the learned code, because one sentence about one file shouldn't affect all the others. That happens later, when you run `retrain.py`: the model rewrites the script, and the new version has to get every case right, old and new, before you are asked to approve it. If it doesn't, nothing is saved. Each case stays as an exam for all future versions, so fixing today's problem can't bring back yesterday's, and each skill learns on its own, without touching the rest of the chain.
 
+[More about the agent](docs/agent.md), including how the code it writes is kept isolated.
+
 ## 2. Tracing and evaluation
 
-### 2.1 Traces
+An agent rarely fails with an error. It fails with a good-looking answer that is wrong. This project has had its share, so it is built to answer three questions at any time: what happened, how it went, and whether it is getting better.
 
-**Langfuse** records every run: each skill of the chain, however many there are, and for each model call its prompt, answer, tokens, cost and time. The runs of one file, with its corrections, are grouped together.
+### 2.1 Traces: what happened
 
-### 2.2 Scores
+**Langfuse** records each run from beginning to end. A trace follows the chain skill by skill, however many there are, and shows who did the work: the learned code, in milliseconds, or the agent. When it was the agent, you can open each call to the model and read what it was asked, the script it wrote, the tokens it used, and what it cost.
 
-Each trace also says how it went: whether the checker passed, whether the model was needed and how many attempts it took, and whether the user accepted the result.
+![Timeline of a correction: the agent takes almost all of the 22 seconds and the $0.024, and the next skills run in milliseconds](docs/trace.png)
 
-### 2.3 Evaluation
+<sub>A correction, as Langfuse shows it. The agent redoes one skill in 22 seconds, for $0.024. The next two run on learned code, in milliseconds and for free.</sub>
 
-`evaluate.py` measures each skill separately, on labelled files, and compares the learned code with the agent: right answers, tokens and time. Some results of the project:
+One file usually leaves several traces: `etl-pipeline` until the chain stops for your review, an `etl-correction` for each thing you ask to fix, and `etl-export` when you accept. They are grouped in a session, so the whole story of a file can be read in order.
+
+![The three traces of one file: etl-pipeline, etl-correction and etl-export](docs/session.png)
+
+### 2.2 Scores: how it went
+
+A trace tells what happened, but not if it was right. So every trace also carries scores, and they come from two very different judges. The **checker** is the strict one: it says whether each answer was acceptable and, if not, why. The **person** is the one that matters most: accepting a result or asking for a correction is also a score, and your sentence stays next to it.
+
+![The score of a correction: user_accepted is False, with the comment: the Q1 and Q2 rows are quarterly summaries, not data, remove them](docs/scores.png)
+
+<sub>Every checker had accepted this result. The person had not.</sub>
+
+Two more numbers complete the picture: whether a skill needed the model, and how many attempts it took. Together they turn hundreds of runs into something you can filter. Which skill calls the agent most often? Which results did people reject, even though every checker was happy? Those are the next ones to improve.
+
+### 2.3 Evaluation: is it getting better?
+
+Traces and scores look at real runs, one by one. To know if a change helps, `evaluate.py` gives each skill an exam: files with a known right answer, solved both by the learned code and by the agent.
+
+![Evaluation table: the learned code gets 12 of 12 right, the agent 10 of 12](docs/evaluation.png)
+
+In this run, with three files per skill, the learned code got 12 of 12 and the agent 10 of 12. The two misses were not really the agent's fault. Its instructions said to stop before a final total, while the next skill expects to receive it and remove it. The agent did as it was told, and the exam showed that we had told it the wrong thing. One clearer sentence was enough to get both files right.
+
+The most useful lesson came from an evaluation that looked perfect. Running the agent on a 1,500-row file, every check passed and the final Excel was correct. But one skill had passed on 3 rows out of 1,500. The agent had to copy the data by hand, gave up, and its checker only looked at the format. The last skill hid the problem by reading the original file again. Two things changed that day: the agent delivers scripts instead of data, and checkers count what they receive.
 
 | | Before | After |
 |---|---|---|
-| Input tokens, 1,500-row file, agent in all six skills | 1,594,975 | **15,257** |
-| Rows extracted from that file | 3 | **1,500** |
+| Rows passed on, out of 1,500 | 3 | **1,500** |
+| Input tokens for that file, agent in all six skills | 1,594,975 | **15,257** |
 | Labelled files right when removing totals, before and after learning | 19 of 20 | **21 of 21** |
-| Attempts to escape from the code runner that worked | 12 of 14 | **0 of 14** |
 
-The first two come from the same bug, found by running the real model from end to end: the agent had to retype the data, gave up after three rows, and a checker that only looked at the format accepted it.
-
-The learned code is right on all 81 labelled cases, but it was validated on them, so expect less on unseen layouts. That is what the agent and the review are for. Times and tokens are single runs with `gpt-6.2-sol`, not averages.
+A word of caution about the numbers. The learned code is right on all 81 labelled cases, but it was validated on them, so expect less on layouts it has never seen. That is what the agent and your review are for. Times and tokens are single runs with `gpt-6.2-sol`, not averages.
 
 [More about tracing and evaluation](docs/tracing.md)
 
