@@ -1,20 +1,75 @@
-# ETL Pipeline with AI Skills
+# ETLAI: an agent that learns not to need the LLM
 
-An ETL (Extract, Transform, Load) framework that uses an LLM to automatically parse and clean Excel files — no hardcoded logic, just natural language instructions per step.
+Cleans messy Excel files (titles, subtotals, stray notes, empty columns) with **code it has learned**. When that code fails, a **LangGraph agent** writes a new script, a person can correct it in plain language, and approved corrections end up in the learned code: next time it takes milliseconds and no model call.
 
-## What it does
+**[Try the live demo](https://etlai.agreeablewave-101c7e11.francecentral.azurecontainerapps.io)** · pick the *Marketing budget* sample, no email needed. The first visit takes a little longer, because the app sleeps when nobody uses it.
 
-Point it at any Excel file and it will:
-1. Find which row contains the column headers (skipping titles/metadata at the top)
-2. Find where the real data ends (ignoring blank rows, totals, footers)
-3. Remove summary/total rows
+| The learned code misses two summary rows | One sentence, and the agent fixes it |
+|---|---|
+| ![The review: 20 rows found, with Q1 and Q2 summaries still mixed in](docs/review.png) | ![After the correction: rows 13 and 23 removed, 18 rows left](docs/corrected.png) |
+
+## How it works
+
+```mermaid
+flowchart LR
+    X[Excel] --> C{Learned code<br/>solution.py}
+    C -->|checker passes| R[Review by a person]
+    C -->|checker fails| A[Agent writes a script]
+    A --> S[Runs in a sandbox] --> K{Checker}
+    K -->|fails: reason as a hint| A
+    K -->|passes| R
+    R -->|"row 5 is a real customer"| A
+    R -->|looks good| E[Clean Excel]
+    R -.->|accepted correction| T[retrain: fixes solution.py,<br/>validates it on every past case,<br/>asks for approval]
+    T -.-> C
+```
+
+- **The LLM decides how, the code moves the data.** The agent delivers a script, never the rows, so nothing gets lost or made up on the way and the cost doesn't grow with the file.
+- **Every answer is checked** by deterministic code, and the reason of a failure goes back to the agent.
+- **People have the last word.** The graph stops with a LangGraph `interrupt` and can wait for hours: its state is saved and the process ends.
+- **It improves with use, under control.** Corrections become labelled cases. `retrain` rewrites the code, and only saves it if it passes all of them and you approve.
+- **Model-written code is not trusted.** It runs in a separate process without secrets, network or access to other files.
+
+## Results
+
+| Measured | Before | After |
+|---|---|---|
+| Input tokens, 1,500-row file, agent in all 6 steps | 1,594,975 | **15,257** |
+| Rows extracted from that file | 3 (and the checker accepted it) | **1,500** |
+| One step (`strip_totals`): agent vs. learned code | 12.3 s, $0.013 | **0.06 s, $0** |
+| `strip_totals` on its labelled files, before and after `retrain` | 19 of 20 | **21 of 21** |
+| Escape attempts that worked against the code runner | 12 of 14 | **0 of 14** |
+
+The learned code is right on every labelled file of the four skills that have them (81 in total). Those are also the files it was validated on, so expect lower numbers on unseen layouts: that is what the agent, the review and `retrain` are for. Timings and tokens are single runs with `gpt-6.2-sol` (medium reasoning), not averages.
+
+The first two rows come from the same bug, found by running the real model end to end: the agent had to retype the data as JSON, gave up after three rows, and a checker that only looked at the format said it was fine.
+
+## On Azure
+
+```mermaid
+flowchart LR
+    U[Browser<br/>Deep Chat] -->|upload, reply| W[Web<br/>Container App, FastAPI]
+    W -->|job id| Q[(Storage Queue)]
+    W <-->|files, progress| B[(Blob Storage)]
+    W --> T[(Table Storage<br/>usage limits)]
+    Q -->|starts it from zero| K[Worker<br/>Container App, LangGraph]
+    K <-->|files, checkpoint| B
+    K --> O[OpenAI]
+    K --> L[Langfuse<br/>traces without file content]
+```
+
+Both containers sleep when idle and use a managed identity, without storage keys. The web one has no access to the model. See [Deploying to Azure](#deploying-to-azure).
+
+## The six steps
+
+1. Find which row contains the column headers (skipping titles and metadata)
+2. Find where the real data ends
+3. Remove totals, subtotals and stray notes, but keep incomplete records
 4. Drop empty columns
-5. Extract the clean dataset as structured JSON
-6. Export the result to a new Excel file
+5. Extract the clean dataset
+6. Export it to a new Excel file
 
-Each step is powered by an AI model that can read the spreadsheet and reason about its structure. Once a step is working well, it can be replaced by a deterministic `solution.py` that runs without any LLM call.
-
-Under the hood the pipeline and its maintenance tools are [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) graphs, with optional tracing in [Langfuse](https://langfuse.com).
+Each one is a **skill**: instructions for the model, a checker and the learned code.
 
 ---
 
@@ -227,10 +282,12 @@ etl-pipeline/
 ├── evaluate.py              # CLI → accuracy, tokens and time: solution.py vs. LLM agent
 ├── api/                     # Web demo
 │   ├── server.py            #   FastAPI endpoints
-│   ├── jobs.py              #   Queue, job folders and events
+│   ├── backend.py           #   Where jobs wait and live: local folders, or Azure Blob Storage and Queue
+│   ├── jobs.py              #   One job: its folder, its events and the process that runs it
+│   ├── consumer.py          #   Entry point of the separate worker container
+│   ├── samples.py           #   Sample files of the demo
 │   ├── settings.py          #   Settings and limits, from environment variables
 │   ├── usage.py             #   Uploads per email and per day
-│   ├── archive.py           #   Copies of the jobs in Azure Blob Storage
 │   ├── worker.py            #   Runs the pipeline for one job, in its own process
 │   └── static/              #   Deep Chat page
 ├── pipeline/                # ETL pipeline graph (+ shared library)
@@ -280,10 +337,9 @@ A chat page ([Deep Chat](https://deepchat.dev)) on top of a FastAPI service:
 4. Download the clean file, with a link to its Langfuse trace when tracing is on.
 
 ```
-browser ──upload──► api/server.py ──► queue ──► api/worker.py (one process per run) ──► LangGraph pipeline
-   ▲  │                                              │                                      │ interrupt
-   │  └──reply──► queue ──► new worker process ◄─────┼────── jobs/<id>/graph.sqlite ◄───────┘ (checkpoint)
-   └────────────── polls events ─────────────────────┘ jobs/<id>/events.jsonl
+browser ──upload, reply──► api/server.py ──► queue ──► api/worker.py (one process per run) ──► LangGraph pipeline
+   ▲                                                       │                                      │ interrupt
+   └─────────────────── polls events ◄─────────────────────┴── events.jsonl      graph.sqlite ◄───┘ (checkpoint)
 ```
 
 - **The pause costs nothing**: the process ends while the graph waits, and the reply starts another one that continues from the checkpoint, even after restarting the server.
@@ -294,19 +350,35 @@ browser ──upload──► api/server.py ──► queue ──► api/worker
 
 ### Public mode
 
-`ETLAI_PUBLIC=1` prepares the demo for strangers: visitors give an email first, usage is limited, and nothing they do is learned (`failures.jsonl`, corrections and `solution.py` are never written). The `Dockerfile` runs it this way, as a user without privileges.
+`ETLAI_PUBLIC=1` prepares the demo for strangers. Visitors give an email to upload their own files (not to try the samples), usage is limited, nothing they do is learned (`failures.jsonl`, corrections and `solution.py` are never written), and traces carry no content: only steps, times, tokens, cost, scores and row numbers.
 
 | Variable | Default | |
 |---|---|---|
 | `ETLAI_FILES_PER_EMAIL` | 2 | The email isn't verified, so this is only a courtesy limit |
-| `ETLAI_FILES_PER_DAY` | 5 | For the whole demo (UTC day): this is what bounds the cost |
+| `ETLAI_FILES_PER_DAY` | 5 | For the whole demo (UTC day) |
+| `ETLAI_SAMPLES_PER_DAY` | 30 | Samples run on learned code, so they are free |
 | `ETLAI_FIXES_PER_FILE` | 3 | Corrections, which call the model |
+| `ETLAI_FIXES_PER_DAY` | 15 | For the whole demo, samples included |
 | `ETLAI_CONTACT` | | Contact shown in the privacy notice |
-| `ETLAI_TABLE_ENDPOINT` | | Azure Table Storage for the usage records, read with the app's managed identity. Empty: a local file |
-| `ETLAI_BLOB_ENDPOINT` | | Blob Storage for paused and finished jobs, so they survive restarts. Defaults to the same account as the table |
+| `ETLAI_TABLE_ENDPOINT` | | `https://<account>.table.core.windows.net`. Keeps usage, files and the queue in that storage account. Empty: on the local disk |
+| `ETLAI_SEPARATE_WORKER` | | `1` when another container runs `python -m api.consumer`. Otherwise the web container does the work itself |
 | `ETLAI_ALLOWED_HOSTS` | | Extra host names, comma separated. The Azure Container Apps one is added by itself |
 
-The managed identity needs the roles *Storage Table Data Contributor* and *Storage Blob Data Contributor*. Emails are deleted after 90 days; add a lifecycle rule in the storage account to delete the `jobs` blobs after one day even if nobody visits. Run a single replica: the limits and the queue live in one process.
+Most of the cost is bounded by the corrections per day, but a file that the learned code can't handle also calls the model, so set a spending limit in the OpenAI project too.
+
+### Deploying to Azure
+
+One image, two Container Apps. Build it with `az acr build --registry <registry> --image etlai:<tag> .`
+
+| | Web | Worker |
+|---|---|---|
+| Command | the one in the image | `.venv/bin/python -m api.consumer` |
+| Ingress | external, port 8000, HTTPS only | none |
+| Replicas | 0 to 1 (the limits assume a single one) | 0 to 1, scaled by the `jobs` queue (length 1) |
+| Variables | `ETLAI_TABLE_ENDPOINT`, `AZURE_CLIENT_ID`, `ETLAI_SEPARATE_WORKER=1`, `ETLAI_CONTACT` | `ETLAI_TABLE_ENDPOINT`, `AZURE_CLIENT_ID`, the model and Langfuse ones |
+| Secrets | none | the OpenAI and Langfuse keys |
+
+Both use the same user-assigned managed identity, with the roles *Storage Table*, *Blob* and *Queue Data Contributor* on the storage account (and *AcrPull* on the registry). Add a lifecycle rule that deletes the `jobs` blobs after one day. Emails are deleted after 90 days.
 
 ---
 
@@ -502,7 +574,7 @@ DEFAULT_SKILL_PATHS = [
 | `langgraph-checkpoint-sqlite` | Lets a run in the web demo wait for the user's review |
 | `langfuse` | Optional tracing of graph nodes and LLM calls (tokens, cost, latency) |
 | `fastapi`, `uvicorn`, `python-multipart` | Web demo |
-| `azure-data-tables`, `azure-storage-blob`, `azure-identity` | Usage records and saved jobs of the deployed demo |
+| `azure-data-tables`, `azure-storage-blob`, `azure-storage-queue`, `azure-identity` | Usage records, files and queue of the deployed demo |
 | `openpyxl` | Reads/writes `.xlsx` files |
 | `pandas` | Data manipulation in the code the model writes |
 | `python-dotenv` | Loads API keys from `.env` |
