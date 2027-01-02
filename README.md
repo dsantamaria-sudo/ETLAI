@@ -12,56 +12,37 @@ The same skill, on the same file: **12.3 s and $0.013 with the agent, 0.06 s and
 
 | [1. Agent](#1-agent) | [2. Tracing and evaluation](#2-tracing-and-evaluation) | [3. Deployment](#3-deployment) |
 |---|---|---|
-| Flow, checks, human review, learning, safe execution | Traces, scores, evaluation | Web demo, Azure, limits and privacy |
+| Flow, learning, safe execution | Traces, scores, evaluation | Web demo, Azure, limits and privacy |
 
 ## 1. Agent
 
 ### 1.1 Flow
 
-The work is split into **skills**. A skill does one thing, such as finding the header or removing the totals, and a **LangGraph** graph runs them one after another. **You can chain as many as you need**: each one receives what the previous ones found, adds its own result and passes it on.
+Take the *Marketing budget* file of the demo. Anyone can read it, but a program can't use it: there is a title on top, the header is in row 3, and two quarterly summaries sit among the months. Cleaning it is not one problem, it is several small ones. So that is how the work is organized: each small problem is a **skill**, and the skills form a chain.
+
+**A chain as long as you need.** The first skill looks for the header and finds it in row 3. It passes that on to the second, which now knows where the data starts and looks for where it ends: row 23. The third one searches between those two rows for totals and notes, and so on. Each skill receives what the others found, adds its own piece and hands it over, until the last one writes the clean file.
 
 ```mermaid
 flowchart LR
-    X([Messy Excel]) --> S1[Skill 1] -->|state| S2[Skill 2] -->|state| S3[...] -->|state| SN[Skill N] --> Y([Clean Excel])
-    classDef file fill:#eef1ed,stroke:#56625b,color:#1d2621
-    classDef skill fill:#d3e8dc,stroke:#1f6f50,color:#14523a
-    class X,Y file
-    class S1,S2,S3,SN skill
+    X([Messy Excel]) --> S1[Skill 1] --> S2[Skill 2] --> S3[...] --> R{{You review}} -->|looks good| SN[Skill N] --> Y([Clean Excel])
+    R -->|correction| S2
+    classDef data fill:#eef1ed,stroke:#56625b,color:#1d2621
+    classDef code fill:#d3e8dc,stroke:#1f6f50,color:#14523a
+    class X,Y,R data
+    class S1,S2,S3,SN code
 ```
 
-The project comes with six, enough to clean a spreadsheet:
+[Six skills](#appendix-a-included-skills) come included, but nothing in the design depends on that number. A **LangGraph** graph is built from a list, and **you can chain as many as you want**.
 
-| | Skill | What it does | What it passes on |
-|---|---|---|---|
-| 1 | `detect_headers` | Finds the header, under titles and blank rows | Header row and column names |
-| 2 | `detect_bottom` | Finds where the data ends | Last row |
-| 3 | `strip_totals` | Finds totals, subtotals and stray notes | Rows to leave out |
-| 4 | `strip_empty_cols` | Finds empty columns | Columns to keep |
-| 5 | `extract_clean` | Reads the data that is left | The clean rows |
-| 6 | `export_clean` | Writes the new file | The clean Excel |
-| + | *yours* | Normalize dates, convert currencies, remove duplicates... | Whatever the next one needs |
-
-To add one, write a folder with its instructions and its checks, and put it in the list. The graph is built from that list, so nothing else changes:
-
-```python
-DEFAULT_SKILL_PATHS = [
-    "skills/detect_headers",
-    ...
-    "skills/extract_clean",
-    "skills/normalize_dates",   # yours
-    "skills/export_clean",
-]
-```
-
-Every skill, ours or yours, works the same way inside:
+**Inside each skill, the cheap way goes first.** All of them, ours or yours, work the same way. If the skill already knows how to do its job, it has a script for it, its learned code. That script runs in milliseconds and costs nothing. Then a checker, which is also plain code, decides if the result makes sense. For example, the one of `extract_clean` counts that no row is missing. If it does, the next skill starts, and the model has not been called at all. Most of the time, the story ends here.
 
 ```mermaid
 flowchart LR
-    IN([Previous skill]) --> C["<b>1. Learned code</b><br/>milliseconds, free"]
-    C --> K{"<b>2. Checker</b><br/>is it right?"}
+    IN([Previous skill]) --> C["<b>Learned code</b><br/>milliseconds, free"]
+    C --> K{"<b>Checker</b><br/>is it right?"}
     K -->|yes| OUT([Next skill])
-    K -->|"no, and why"| A["<b>3. Agent</b><br/>explores the file,<br/>writes a script"]
-    A --> S["<b>4. Sandbox</b><br/>runs the script"]
+    K -->|"no, and why"| A["<b>Agent</b><br/>explores the file,<br/>writes a script"]
+    A --> S["<b>Sandbox</b><br/>runs the script"]
     S --> K
     classDef data fill:#eef1ed,stroke:#56625b,color:#1d2621
     classDef code fill:#d3e8dc,stroke:#1f6f50,color:#14523a
@@ -71,45 +52,64 @@ flowchart LR
     class A llm
 ```
 
-1. **Learned code first.** If the skill already has a script, it runs without calling the model.
-2. **The checker decides.** If the result is right, the next skill starts.
-3. **The agent, only if needed.** It gets the reason of the failure, looks at the file with Python and writes a script.
-4. **The sandbox runs that script**, and its result goes back to the checker. The agent has up to three attempts.
+<sub>In all the diagrams, orange is where the model is used. Green is plain code.</sub>
 
-In the diagrams, orange is where the model is used. Green is plain code.
+**When that is not enough, the agent steps in.** It works like an analyst with an unfamiliar file. It reads why the learned code failed, opens the spreadsheet with Python, looks at a few rows, tests an idea. When it understands the problem, it doesn't answer with the data: it delivers a **script**. That script runs in a sandbox and its result goes back to the same checker. If it is still wrong, the agent gets the reason and tries again, up to three times.
 
-A new skill starts without learned code: the agent solves the first file, and the script that passes the checker becomes its learned code.
+This is the idea behind the whole project: **the model decides how, the code moves the data.** The agent never copies a single cell, so it can't lose or invent any, and the tokens it uses don't grow with the number of rows.
 
-**The model decides how, the code moves the data.** The agent delivers a script, never the rows. Nothing is lost or made up on the way, and the cost doesn't grow with the file.
+**And you have the last word.** A checker can tell that a result is well formed, but not that it is what you wanted. Some things only a person knows: that a row is a summary and not data, or that an almost empty one is a real customer.
 
-### 1.2 Checks
+So, before writing the clean file, the chain stops and shows you what it found, including what it left out. If it looks good, you accept it. If not, you point at the part that is wrong and explain it in your own words. The agent redoes that skill with your explanation, the skills after it run again, and the chain shows you the new result. You can repeat this until it is right.
 
-Each skill has its own checker: deterministic code that reviews every answer before the next skill starts. For example, `extract_clean` counts that no row is missing. A mistake is stopped where it happens, instead of travelling down the chain, and its reason is the hint the agent gets to fix it.
+There is no hurry to answer. The chain saves its state and can wait for hours.
 
-### 1.3 Human review
+### 1.2 Learning
 
-Before exporting, the graph stops and shows what it found, including the rows it removed. You accept it, or say what is wrong ("row 5 is a real customer") and the agent redoes that skill. The ones after it run again with the new result. The graph can wait for hours: its state is saved and the process ends.
+Learned code is only as good as the files it has seen. Sooner or later one arrives that it doesn't understand. This is what happened with one of our test files.
 
-### 1.4 Learning
+**A customer disappears.** Dyna was a customer in a sales list, with a name, a date, a quantity and nothing else. To `strip_totals`, a row that empty looked like something left over, so it removed it together with the real total. The checker had no reason to complain: the answer was well formed. But the review showed the removed rows, and there was Dyna. The correction took one sentence:
 
-Each skill learns on its own, so improving one doesn't touch the rest of the chain. A correction fixes that file at once, but never changes the learned code by itself. It becomes a labelled case, and `retrain.py` uses it to write a better version, which is saved only if it passes every past case and you approve it.
+> Row 5 is a real customer with incomplete data, don't remove it.
+
+**Now, the file is fixed.** Fifteen seconds later, Dyna was back and the total was still out. The agent didn't just spare row 5. It wrote a rule: an almost empty row is only left out if its content doesn't fit the columns.
 
 ```mermaid
 flowchart LR
-    P["Correction:<br/>row 5 is a real customer"] --> A[Agent redoes the skill] --> C[Labelled case] --> R[Retrain rewrites<br/>the learned code] --> V{Passes every<br/>past case?}
-    V -->|no| R
-    V -->|yes| H[You approve it] --> L[Learned code]
+    P([Your correction]) --> A[Agent redoes<br/>that skill] --> N[The next skills<br/>run again] --> Q{{You review}} --> Y([This file is right])
+    Q -.->|accepted| C[(New labelled case)]
     classDef data fill:#eef1ed,stroke:#56625b,color:#1d2621
     classDef code fill:#d3e8dc,stroke:#1f6f50,color:#14523a
     classDef llm fill:#fde7c4,stroke:#b26a00,color:#7a4600
-    class P,H data
-    class C,V,L code
-    class A,R llm
+    class P,Q,Y data
+    class N,C code
+    class A llm
 ```
 
-Two more tools help: `optimize.py` improves the instructions of a skill, and `generalize.py` builds its code from examples.
+The learned code was still the same, and that is on purpose: one sentence about one file shouldn't change what happens to all the others. What stayed was a **labelled case**, the file together with its right answer.
 
-### 1.5 Safe execution
+**Later, the lesson becomes permanent.** That is the job of `retrain.py`. It asks the model for a better version of the learned code and tests it on every case seen so far, not only on the new one.
+
+```mermaid
+flowchart LR
+    C[(All the<br/>labelled cases)] --> R[Model rewrites<br/>the learned code] --> V{Passes<br/>them all?}
+    V -->|"no, and why"| R
+    V -->|yes| H{{You approve}} --> L[New learned code]
+    classDef data fill:#eef1ed,stroke:#56625b,color:#1d2621
+    classDef code fill:#d3e8dc,stroke:#1f6f50,color:#14523a
+    classDef llm fill:#fde7c4,stroke:#b26a00,color:#7a4600
+    class H data
+    class C,V,L code
+    class R llm
+```
+
+It is a good thing that it does. The first time, the new code saved Dyna and broke five other files, so it was thrown away and nothing changed. The model was missing context: it knew which rows were wrong, but not what was in them. Once it could see them, it got all 21 cases right, and only then did it ask for approval.
+
+**Next time, nobody notices.** The same file now goes through with learned code alone, without the agent and without a correction. And Dyna stays among the cases that every future version has to pass.
+
+Each skill learns this way on its own, so improving one doesn't touch the rest of the chain. It doesn't always take a person, either: when a checker rejects the learned code, that failure is kept for `retrain.py` too. Two more tools work on the same cases: `optimize.py` improves the instructions of a skill, and `generalize.py` builds its code from scratch.
+
+### 1.3 Safe execution
 
 A spreadsheet can hide text that tries to manipulate the model. So the code it writes runs in a separate process, on a copy of the file, with a time limit and without secrets, network or access to other files.
 
@@ -203,3 +203,38 @@ api/                the web demo
 docs/               details of each part
 *.py                one command per graph, plus main.py and evaluate.py
 ```
+
+## Appendix A. Included skills
+
+In the order they run:
+
+| | Skill | What it does | What it passes on |
+|---|---|---|---|
+| 1 | `detect_headers` | Finds the header, under titles and blank rows | Header row and column names |
+| 2 | `detect_bottom` | Finds where the data ends | Last row |
+| 3 | `strip_totals` | Finds totals, subtotals and stray notes | Rows to leave out |
+| 4 | `strip_empty_cols` | Finds empty columns | Columns to keep |
+| 5 | `extract_clean` | Reads the data that is left | The clean rows |
+| 6 | `export_clean` | Writes the new file | The clean Excel |
+| + | *yours* | Normalize dates, convert currencies, remove duplicates... | Whatever the next one needs |
+
+## Appendix B. Adding a skill
+
+1. Create a folder in `skills/` with two files:
+   - `SKILL.md`: what the skill must do, in plain English, and the JSON it must return.
+   - `checker.py`: a function that says whether an answer is right and, if not, why.
+2. Add it to the list in `pipeline/agent.py`, after the skills whose results it needs:
+
+   ```python
+   DEFAULT_SKILL_PATHS = [
+       "skills/detect_headers",
+       ...
+       "skills/extract_clean",
+       "skills/normalize_dates",   # yours
+       "skills/export_clean",
+   ]
+   ```
+
+That's all. The graph is built from the list, and there is no limit. On the first file the agent does the work, and the script that passes the checker becomes the learned code of your skill.
+
+There is a complete example in [docs/agent.md](docs/agent.md#adding-a-skill).
