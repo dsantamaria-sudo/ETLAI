@@ -18,9 +18,7 @@ The same skill, on the same file: **12.3 s and $0.013 with the agent, 0.06 s and
 
 ### 1.1 Flow
 
-Take the *Marketing budget* file of the demo. Anyone can read it, but a program can't use it: there is a title on top, the header is in row 3, and two quarterly summaries sit among the months. Cleaning it is not one problem, it is several small ones. So that is how the work is organized: each small problem is a **skill**, and the skills form a chain.
-
-**A chain as long as you need.** The first skill looks for the header and finds it in row 3. It passes that on to the second, which now knows where the data starts and looks for where it ends: row 23. The third one searches between those two rows for totals and notes, and so on. Each skill receives what the others found, adds its own piece and hands it over, until the last one writes the clean file.
+Take the *Marketing budget* file of the demo. Anyone can read it, but a program can't use it: there is a title on top, the header is in row 3, and two quarterly summaries sit among the months. Cleaning it is not one problem, it is several small ones. So that is how the work is organized: each small problem is a **skill**, and the skills form a chain. **A chain as long as you need.** The first skill looks for the header and finds it in row 3. It passes that on to the second, which now knows where the data starts and looks for where it ends: row 23. The third one searches between those two rows for totals and notes, and so on. Each skill receives what the others found, adds its own piece and hands it over, until the last one writes the clean file.
 
 ```mermaid
 flowchart LR
