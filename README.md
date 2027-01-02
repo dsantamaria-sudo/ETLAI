@@ -6,13 +6,7 @@ The same skill, on the same file: **12.3 s and $0.013 with the agent, 0.06 s and
 
 **[Try the live demo](https://etlai.agreeablewave-101c7e11.francecentral.azurecontainerapps.io)**: pick the *Marketing budget* sample, no email needed. The first visit is slower, because the app sleeps when nobody uses it.
 
-| The learned code misses two summary rows | One sentence, and the agent fixes it |
-|---|---|
-| ![The review: 20 rows found, with the Q1 and Q2 summaries still mixed in](docs/review.png) | ![After the correction: rows 13 and 23 removed, 18 rows left](docs/corrected.png) |
-
-| [1. Agent](#1-agent) | [2. Tracing and evaluation](#2-tracing-and-evaluation) | [3. Deployment](#3-deployment) |
-|---|---|---|
-| A chain of skills, and your review | Traces, scores, evaluation | Web demo, Azure, limits and privacy |
+![A person writes that the Q1 and Q2 rows are summaries. The agent redoes that skill and removes them, and the other skills run on learned code](docs/corrected.png)
 
 ## 1. Agent
 
